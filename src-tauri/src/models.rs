@@ -6,9 +6,6 @@ use serde::{Deserialize, Serialize};
 use crate::monitor::GpuSnapshot;
 use crate::services::{ServiceId, ServiceStatus};
 
-/// 已知工作站 GPU 型号标签（与原 TUI 保持一致；现有 nvidia-smi 查询只返回数值指标）。
-pub const GPU_MODEL_LABEL: &str = "NVIDIA GeForce RTX 4090";
-
 // ----------------------------------------------------------------- 统一错误
 
 /// 统一错误返回格式：所有命令失败时返回 `{ code, message }`。
@@ -76,7 +73,11 @@ impl GpuSnapshotDto {
     /// 由真实采样快照构造 DTO。
     pub fn from_snapshot(s: &GpuSnapshot) -> Self {
         Self {
-            model: GPU_MODEL_LABEL.to_string(),
+            model: if s.model.trim().is_empty() {
+                "Unknown NVIDIA GPU".to_string()
+            } else {
+                s.model.clone()
+            },
             mem_used_mb: s.mem_used_mb,
             mem_total_mb: s.mem_total_mb,
             mem_used_pct: s.mem_used_pct(),
