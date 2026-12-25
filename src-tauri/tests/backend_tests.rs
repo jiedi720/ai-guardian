@@ -27,6 +27,14 @@ fn snap(used: u64, total: u64, util: u32, temp: u32) -> GpuSnapshot {
     }
 }
 
+#[test]
+fn wake_generation_tracks_notifications() {
+    let state = make_state();
+    let before = state.wake_generation();
+    state.wake();
+    assert_eq!(state.wake_generation(), before + 1);
+}
+
 /// 构造在线服务状态。
 fn alive(pid: u32) -> ServiceStatus {
     ServiceStatus {
