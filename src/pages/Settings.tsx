@@ -5,6 +5,7 @@ import {
   Clock3,
   Copy,
   Database,
+  FolderOpen,
   Gauge,
   Info,
   Languages,
@@ -25,11 +26,12 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { useDashboard } from "@/hooks/useDashboard";
-import { getRemoteStatus } from "@/lib/tauri";
+import { getRemoteStatus, openComfyOutput } from "@/lib/tauri";
 import {
   cn,
   formatClock,
   gpuStateLabel,
+  normalizeError,
   serviceStateLabel,
 } from "@/lib/utils";
 import type { Language, RemoteStatusDto, Settings, ThemeMode } from "@/types";
@@ -139,6 +141,10 @@ export function SettingsPage() {
   const [portDraft, setPortDraft] = useState<string>(String(settings.remotePort));
   const [portError, setPortError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  // ComfyUI 输出目录输入草稿与校验 / 打开失败提示
+  const [outputDraft, setOutputDraft] = useState<string>(settings.comfyOutputDir);
+  const [outputError, setOutputError] = useState<string | null>(null);
+  const [outputOpenedPath, setOutputOpenedPath] = useState<string | null>(null);
 
   /** 读取远程控制服务当前状态（失败时保留上一次结果，不打断设置页操作） */
   const loadRemoteStatus = async () => {
@@ -160,6 +166,11 @@ export function SettingsPage() {
     setPortDraft(String(settings.remotePort));
   }, [settings.remotePort]);
 
+  // 后端设置变化时同步 ComfyUI 输出目录输入框
+  useEffect(() => {
+    setOutputDraft(settings.comfyOutputDir);
+  }, [settings.comfyOutputDir]);
+
   // 提交设置补丁到后端（失败信息由 Provider 记录），保存后立即刷新远程控制状态
   const apply = async (patch: Partial<Settings>) => {
     try {
@@ -179,6 +190,29 @@ export function SettingsPage() {
     }
     setPortError(null);
     await apply({ remotePort: n });
+  };
+
+  /** 校验并应用 ComfyUI 输出目录：留空表示使用默认目录，否则必须是 Windows 绝对路径 */
+  const applyOutputDir = async () => {
+    const value = outputDraft.trim();
+    const isAbsolute = /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("\\\\");
+    if (value !== "" && !isAbsolute) {
+      setOutputError(t("settings.comfyOutputInvalid"));
+      return;
+    }
+    setOutputError(null);
+    setOutputOpenedPath(null);
+    await apply({ comfyOutputDir: value });
+  };
+
+  /** 在资源管理器中打开当前生效的 ComfyUI 输出目录（失败时展示后端真实错误） */
+  const openOutputFolder = async () => {
+    setOutputError(null);
+    try {
+      setOutputOpenedPath(await openComfyOutput());
+    } catch (err) {
+      setOutputError(t("settings.comfyOpenFailed", { error: normalizeError(err).message }));
+    }
   };
 
   /** 复制远程控制访问地址（剪贴板 API 不可用时回退到 execCommand） */
@@ -299,6 +333,57 @@ export function SettingsPage() {
                   onCheckedChange={(v) => void apply({ comfyStableMode: v })}
                   aria-label={t("settings.comfyStableAria")}
                 />
+              </Row>
+              <Row
+                icon={<FolderOpen className="size-4" />}
+                title={t("settings.comfyOutputDir")}
+                description={t("settings.comfyOutputDirDesc")}
+                stacked
+              >
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={outputDraft}
+                      onChange={(e) => setOutputDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void applyOutputDir();
+                      }}
+                      placeholder={t("settings.comfyOutputPlaceholder")}
+                      aria-label={t("settings.comfyOutputDir")}
+                      spellCheck={false}
+                      className="h-8 w-[320px] max-w-full rounded-[8px] border border-[var(--border-subtle)] bg-[var(--surface-tertiary)] px-2.5 font-mono text-[12px] text-ink outline-none focus:border-[var(--accent)]"
+                    />
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={outputDraft.trim() === settings.comfyOutputDir}
+                      onClick={() => void applyOutputDir()}
+                    >
+                      {t("settings.remoteApply")}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      title={t("settings.comfyOpenOutputTitle")}
+                      onClick={() => void openOutputFolder()}
+                    >
+                      <FolderOpen className="size-3.5" strokeWidth={1.9} />
+                      {t("settings.comfyOpenOutput")}
+                    </Button>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-ink-3">
+                    {outputOpenedPath
+                      ? t("settings.comfyOpened", { path: outputOpenedPath })
+                      : t("settings.comfyOutputCurrent", {
+                          path:
+                            settings.comfyOutputDir || t("settings.comfyOutputDefault"),
+                        })}
+                  </p>
+                  {outputError && (
+                    <p className="text-[11.5px] text-[var(--danger)]">{outputError}</p>
+                  )}
+                </div>
               </Row>
             </CardContent>
           </Card>

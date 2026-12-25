@@ -9,7 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useDashboard } from "@/hooks/useDashboard";
-import { formatGb, gpuStateLabel, gpuStateTone, toGb } from "@/lib/utils";
+import { cn, formatGb, gpuStateLabel, gpuStateTone, toGb } from "@/lib/utils";
 
 /** 主面板指标条中的单个指标（无独立卡片，仅用分隔线区分） */
 function StripMetric({
@@ -125,6 +125,68 @@ export function GpuPanel() {
                 <div className="mt-2 flex justify-between text-[11px] text-ink-3 tabular">
                   <span>{t("panel.used", { value: formatGb(snap.memUsedMb) })}</span>
                   <span>{t("panel.free", { value: formatGb(snap.memFreeMb) })}</span>
+                </div>
+              </div>
+
+              {/* 显存占用方：把 GPU 进程映射到 Qwen4 / ComfyUI / 其他应用 */}
+              <div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-3">
+                    {t("panel.vramOwners")}
+                  </span>
+                  <span className="text-[11px] text-ink-3 tabular">
+                    {snap.consumers.length}
+                  </span>
+                </div>
+                <div className="mt-1.5 space-y-1">
+                  {snap.consumers.length === 0 ? (
+                    <p className="text-[11px] text-ink-3">{t("panel.vramOwnersNone")}</p>
+                  ) : (
+                    snap.consumers.map((c) => {
+                      const dot =
+                        c.id === "qwen4"
+                          ? "bg-[var(--accent)]"
+                          : c.id === "comfyui"
+                            ? "bg-[var(--success)]"
+                            : "bg-ink-3";
+                      const title = c.id === "other" ? t("panel.vramOwnerOther") : c.name;
+                      const detail =
+                        c.id === "other"
+                          ? [c.process, t("panel.vramOwnerCount", { n: c.processCount })]
+                              .filter(Boolean)
+                              .join(" · ")
+                          : c.active
+                            ? [c.process, c.pid != null ? `PID ${c.pid}` : null]
+                                .filter(Boolean)
+                                .join(" · ")
+                            : t("panel.vramOwnerInactive");
+                      const right =
+                        c.usedMb != null
+                          ? formatGb(c.usedMb)
+                          : c.active
+                            ? t("panel.vramOwnerActive")
+                            : "—";
+                      return (
+                        <div
+                          key={c.id}
+                          className="flex items-center justify-between gap-2 text-[11.5px]"
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span
+                              className={cn(
+                                "size-1.5 shrink-0 rounded-full",
+                                dot,
+                                c.active && c.id === "other" && "opacity-60",
+                              )}
+                            />
+                            <span className="shrink-0 font-medium text-ink">{title}</span>
+                            <span className="truncate text-ink-3">{detail}</span>
+                          </div>
+                          <span className="shrink-0 text-ink-2 tabular">{right}</span>
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
               </div>
 

@@ -2,6 +2,7 @@ import { Cpu, Gauge, MemoryStick, Thermometer } from "lucide-react";
 
 import { GpuMetricCard } from "@/components/dashboard/GpuMetricCard";
 import { GpuPanel } from "@/components/dashboard/GpuPanel";
+import { ComfyProgressCard } from "@/components/dashboard/ComfyProgress";
 import { RecentActivity } from "@/components/dashboard/RecentActivity";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { ServiceCard } from "@/components/services/ServiceCard";
@@ -113,6 +114,11 @@ export function Overview() {
         {/* 第二排：GPU 主监控面板（整合显存 / 利用率 / 温度 / 功耗 / 实时曲线） */}
         <section>
           <GpuPanel />
+        </section>
+
+        {/* ComfyUI 生成进度（实时节点 / 步数 / 耗时 + 输出目录跳转） */}
+        <section>
+          <ComfyProgressCard />
         </section>
 
         {/* 第三排：AI Services */}

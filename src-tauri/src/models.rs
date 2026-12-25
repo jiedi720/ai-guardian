@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::monitor::GpuSnapshot;
+use crate::monitor::{GpuProcess, GpuSnapshot};
 use crate::services::{ServiceId, ServiceStatus};
 
 /// 已知工作站 GPU 型号标签（与原 TUI 保持一致；现有 nvidia-smi 查询只返回数值指标）。
@@ -55,6 +55,131 @@ pub enum ServiceState {
 
 // ----------------------------------------------------------------- GPU DTO
 
+/// 显存占用方：把 GPU 进程映射到已知 AI 模型 / 其他应用。
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuConsumerDto {
+    /// 类型：qwen4（Qwen4-35B-A3B）/ comfyui（ComfyUI H3）/ other（其他应用）
+    pub id: String,
+    /// 展示名称（模型名或聚合名）
+    pub name: String,
+    /// 进程名（可执行文件名；其他应用为去重后的前几个进程名）
+    pub process: Option<String>,
+    /// 进程 PID（其他应用为 None）
+    pub pid: Option<u32>,
+    /// 占用显存 MB（驱动不提供时为 None）
+    pub used_mb: Option<u64>,
+    /// 是否在 GPU 进程列表中实际检测到（服务在线但未占用显存时为 false）
+    pub active: bool,
+    /// 进程数量（模型服务为 1，其他应用为聚合数量）
+    pub process_count: u32,
+}
+
+/// 把 GPU 进程列表与服务状态映射为显存占用方列表：
+/// - Qwen4 / ComfyUI 在线时归到对应模型（按 PID 或进程名匹配，匹配不到说明模型尚未加载 / 已卸载）；
+/// - 其余 GPU 进程聚合为「其他应用」，带上前几个进程名与数量。
+pub fn build_gpu_consumers(
+    processes: &[GpuProcess],
+    qwen_pid: Option<u32>,
+    qwen_online: bool,
+    comfy_pid: Option<u32>,
+    comfy_online: bool,
+) -> Vec<GpuConsumerDto> {
+    let mut claimed = vec![false; processes.len()];
+    let mut out = Vec::new();
+
+    // Qwen4：按 PID 匹配，或进程名包含 llama-server（外部启动时也能识别）
+    let qwen_hit = processes.iter().position(|p| {
+        qwen_pid == Some(p.pid) || p.name.to_ascii_lowercase().contains("llama-server")
+    });
+    if let Some(i) = qwen_hit {
+        claimed[i] = true;
+    }
+    if qwen_online || qwen_hit.is_some() {
+        let p = qwen_hit.map(|i| &processes[i]);
+        out.push(GpuConsumerDto {
+            id: "qwen4".to_string(),
+            name: "Qwen4-35B-A3B".to_string(),
+            process: p.map(|p| p.name.clone()),
+            pid: p.map(|p| p.pid),
+            used_mb: p.and_then(|p| p.used_mb),
+            active: p.is_some(),
+            process_count: 1,
+        });
+    }
+
+    // ComfyUI：在线时按 PID 匹配，或进程名包含 python（ComfyUI 由 venv python 运行）
+    if comfy_online {
+        let comfy_hit = processes
+            .iter()
+            .enumerate()
+            .find(|(i, p)| {
+                !claimed[*i]
+                    && (comfy_pid == Some(p.pid) || p.name.to_ascii_lowercase().contains("python"))
+            })
+            .map(|(i, _)| i);
+        if let Some(idx) = comfy_hit {
+            claimed[idx] = true;
+            let p = &processes[idx];
+            out.push(GpuConsumerDto {
+                id: "comfyui".to_string(),
+                name: "ComfyUI H3".to_string(),
+                process: Some(p.name.clone()),
+                pid: Some(p.pid),
+                used_mb: p.used_mb,
+                active: true,
+                process_count: 1,
+            });
+        } else {
+            out.push(GpuConsumerDto {
+                id: "comfyui".to_string(),
+                name: "ComfyUI H3".to_string(),
+                process: None,
+                pid: None,
+                used_mb: None,
+                active: false,
+                process_count: 1,
+            });
+        }
+    }
+
+    // 其余 GPU 进程聚合为「其他应用」
+    let others: Vec<&GpuProcess> = processes
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !claimed[*i])
+        .map(|(_, p)| p)
+        .collect();
+    if !others.is_empty() {
+        let mut names: Vec<String> = Vec::new();
+        for p in &others {
+            if !names.iter().any(|n| n.eq_ignore_ascii_case(&p.name)) {
+                names.push(p.name.clone());
+            }
+        }
+        names.truncate(4);
+        let all_have_mem = others.iter().all(|p| p.used_mb.is_some());
+        out.push(GpuConsumerDto {
+            id: "other".to_string(),
+            name: "Other".to_string(),
+            process: if names.is_empty() {
+                None
+            } else {
+                Some(names.join(", "))
+            },
+            pid: None,
+            used_mb: if all_have_mem {
+                Some(others.iter().filter_map(|p| p.used_mb).sum())
+            } else {
+                None
+            },
+            active: true,
+            process_count: others.len() as u32,
+        });
+    }
+    out
+}
+
 /// GPU 快照 DTO。功耗 / 时钟 / 风扇字段现有采样接口不支持，恒为 None（前端显示 N/A）。
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -70,11 +195,13 @@ pub struct GpuSnapshotDto {
     pub gpu_clock_mhz: Option<u32>,
     pub mem_clock_mhz: Option<u32>,
     pub fan_pct: Option<u32>,
+    /// 显存占用方（哪个模型 / 应用在占用显存）
+    pub consumers: Vec<GpuConsumerDto>,
 }
 
 impl GpuSnapshotDto {
-    /// 由真实采样快照构造 DTO。
-    pub fn from_snapshot(s: &GpuSnapshot) -> Self {
+    /// 由真实采样快照与显存占用方列表构造 DTO。
+    pub fn from_snapshot(s: &GpuSnapshot, consumers: Vec<GpuConsumerDto>) -> Self {
         Self {
             model: GPU_MODEL_LABEL.to_string(),
             mem_used_mb: s.mem_used_mb,
@@ -87,6 +214,7 @@ impl GpuSnapshotDto {
             gpu_clock_mhz: None,
             mem_clock_mhz: None,
             fan_pct: None,
+            consumers,
         }
     }
 }
@@ -190,6 +318,9 @@ pub struct Settings {
     /// 绕过 Dynamic VRAM 加载 H3 文本编码器时偶发的原生崩溃（默认关闭）。
     #[serde(default)]
     pub comfy_stable_mode: bool,
+    /// ComfyUI 生成视频输出目录（绝对路径；空字符串表示使用 ComfyUI 默认的 `<ComfyUI>/output`）。
+    #[serde(default)]
+    pub comfy_output_dir: String,
 }
 
 /// 旧版本 settings.json 缺少 language 字段时的默认值。
@@ -215,6 +346,7 @@ impl Default for Settings {
             remote_port: default_remote_port(),
             remote_token: String::new(),
             comfy_stable_mode: false,
+            comfy_output_dir: String::new(),
         }
     }
 }
@@ -256,6 +388,19 @@ impl Settings {
         // 开启远程控制时必须拥有合法令牌，缺失或非法时自动生成新令牌
         if self.remote_enabled && !is_valid_remote_token(&self.remote_token) {
             self.remote_token = generate_remote_token();
+        }
+        // ComfyUI 输出目录：空字符串表示默认目录；非空必须是绝对路径
+        self.comfy_output_dir = self.comfy_output_dir.trim().to_string();
+        if !self.comfy_output_dir.is_empty()
+            && !std::path::Path::new(&self.comfy_output_dir).is_absolute()
+        {
+            return Err(ApiError::new(
+                "INVALID_SETTINGS",
+                format!(
+                    "Unsupported ComfyUI output directory: {} (expected an absolute path)",
+                    self.comfy_output_dir
+                ),
+            ));
         }
         Ok(self)
     }

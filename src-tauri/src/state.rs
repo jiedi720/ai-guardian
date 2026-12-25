@@ -127,21 +127,31 @@ impl Inner {
         }
     }
 
-    /// 构造 GPU 更新事件。
+    /// 构造 GPU 更新事件（含由当前服务状态映射出的显存占用方）。
     fn gpu_update(&self) -> GpuUpdateEvent {
         GpuUpdateEvent {
             state: self.gpu.state,
-            snapshot: self
-                .gpu
-                .snapshot
-                .as_ref()
-                .map(GpuSnapshotDto::from_snapshot),
+            snapshot: self.gpu.snapshot.as_ref().map(|s| {
+                let consumers = self.gpu_consumers(s);
+                GpuSnapshotDto::from_snapshot(s, consumers)
+            }),
             updated_at: self.gpu.updated_at.clone(),
             updated_at_ms: self.gpu.updated_at_ms,
             last_attempt_at: self.gpu.last_attempt_at.clone(),
             last_error: self.gpu.last_error.clone(),
             point: None,
         }
+    }
+
+    /// 根据 GPU 进程列表与两个服务的在线状态 / PID 映射显存占用方。
+    fn gpu_consumers(&self, snap: &GpuSnapshot) -> Vec<GpuConsumerDto> {
+        build_gpu_consumers(
+            &snap.processes,
+            self.qwen.status.as_ref().and_then(|s| s.pid),
+            self.qwen.state == ServiceState::Online,
+            self.comfy.status.as_ref().and_then(|s| s.pid),
+            self.comfy.state == ServiceState::Online,
+        )
     }
 
     /// 构造服务 DTO。
@@ -180,9 +190,10 @@ pub struct MonitorState {
 }
 
 impl MonitorState {
-    /// 创建状态中心，并把初始设置中的 ComfyUI 稳定模式同步给服务管理器。
+    /// 创建状态中心，并把初始设置中的 ComfyUI 稳定模式 / 输出目录同步给服务管理器。
     pub fn new(manager: Arc<ServiceManager>, settings: Settings) -> Self {
         manager.set_comfy_stable_mode(settings.comfy_stable_mode);
+        manager.set_comfy_output_dir(settings.comfy_output_dir.clone());
         Self {
             manager,
             settings: RwLock::new(settings),
@@ -253,9 +264,11 @@ impl MonitorState {
     ) -> Result<Settings, ApiError> {
         use tauri::Manager;
         let validated = settings.validate()?;
-        // ComfyUI 稳定模式立即同步给服务管理器（下次启动 ComfyUI 时生效）
+        // ComfyUI 稳定模式 / 输出目录立即同步给服务管理器（下次启动 ComfyUI 时生效）
         self.manager
             .set_comfy_stable_mode(validated.comfy_stable_mode);
+        self.manager
+            .set_comfy_output_dir(validated.comfy_output_dir.clone());
         *self.settings.write().unwrap() = validated.clone();
         let dir = app
             .path()
@@ -414,7 +427,6 @@ impl MonitorState {
             vram_used_mb: snap.mem_used_mb,
             temp_c: snap.temp_c,
         };
-        let dto = GpuSnapshotDto::from_snapshot(&snap);
         let mut inner = self.inner.lock().unwrap();
         let prev = inner.gpu.state;
         inner.gpu = GpuSlot {
@@ -429,15 +441,8 @@ impl MonitorState {
         while inner.history.len() > HISTORY_CAP {
             inner.history.pop_front();
         }
-        let update = GpuUpdateEvent {
-            state: GpuState::Online,
-            snapshot: Some(dto),
-            updated_at: inner.gpu.updated_at.clone(),
-            updated_at_ms: Some(now),
-            last_attempt_at: inner.gpu.last_attempt_at.clone(),
-            last_error: None,
-            point: Some(point),
-        };
+        let mut update = inner.gpu_update();
+        update.point = Some(point);
         let activity = if prev != GpuState::Online {
             Some(("ok".to_string(), self.pick("GPU: ONLINE", "GPU：在线")))
         } else {

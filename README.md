@@ -36,7 +36,9 @@ AI-Guardian/
 │   │   ├── commands.rs           # Tauri Commands
 │   │   ├── state.rs              # MonitorState + 三个独立采样循环 + 动作执行
 │   │   ├── models.rs             # DTO / 状态枚举 / 设置校验 / 错误格式
-│   │   ├── monitor.rs            # GpuSnapshot + sample_gpu()（原实现）
+│   │   ├── monitor.rs            # GpuSnapshot + sample_gpu() + GPU 进程列表（compute-apps）
+│   │   ├── comfy_progress.rs     # ComfyUI 生成进度采集（/queue + 进度文件 + 事件推送）
+│   │   ├── comfy_progress_node.py# 自动安装到 ComfyUI 的进度上报自定义节点（内嵌源码）
 │   │   └── services.rs           # ServiceManager / ServiceId / ServiceStatus（原实现）
 │   ├── capabilities/default.json # 最小权限
 │   ├── icons/                    # 应用图标
@@ -61,6 +63,8 @@ AI-Guardian/
 | `get_qwen_call_logs()` | 解析 Qwen4 运行日志得到的调用记录（新 → 旧，最多 200 条） |
 | `get_comfy_call_logs()` | ComfyUI 工作流执行记录（在线拉取 `/history` 并与本地缓存合并，新 → 旧，最多 200 条） |
 | `open_comfyui_page()` | 在系统默认浏览器中打开 ComfyUI 页面（`http://127.0.0.1:8188`）；ComfyUI 未运行时返回错误 |
+| `open_comfy_output()` | 在资源管理器中打开 ComfyUI 生成视频输出目录（不存在时自动创建），返回实际路径 |
+| `get_comfy_progress()` | 读取 ComfyUI 当前生成进度快照（`idle` / `queued` / `running` / `offline`） |
 | `clear_activity_logs()` | 清空活动日志并广播事件 |
 | `get_app_version()` | 应用版本 |
 | `get_settings()` / `update_settings(settings)` | 读取 / 校验、持久化并即时生效（含远程控制服务的启停与重启） |
@@ -77,6 +81,7 @@ AI-Guardian/
 | `activity://new` | `ActivityEntryDto` |
 | `activity://cleared` | 空（清空日志后通知） |
 | `monitor://status` | `MonitorStatusDto`（GPU 状态、各服务状态、自动刷新、后端时间） |
+| `comfy://progress` | `ComfyProgressDto`（ComfyUI 当前生成状态、节点、步数、百分比、排队数与开始时间） |
 
 前端只在 `DashboardProvider` 挂载时订阅一次；窗口重新聚焦 / 可见时调用 `get_dashboard_snapshot()` 重新同步；组件卸载时清理监听。
 
@@ -92,7 +97,7 @@ AI-Guardian/
 
 ## 设置
 
-- `autoRefresh`、`gpuIntervalMs`（500–60000）、`probeIntervalMs`（500–60000）、`theme`（`dark` / `light` / `system`）、`animations`、`language`（`zh` 简体中文，默认 / `en` English）、`remoteEnabled`（默认 `false`）、`remotePort`（1024–65535，默认 `18790`）、`remoteToken`（开启远程控制时自动生成）、`comfyStableMode`（ComfyUI 稳定模式，默认 `false`）。
+- `autoRefresh`、`gpuIntervalMs`（500–60000）、`probeIntervalMs`（500–60000）、`theme`（`dark` / `light` / `system`）、`animations`、`language`（`zh` 简体中文，默认 / `en` English）、`remoteEnabled`（默认 `false`）、`remotePort`（1024–65535，默认 `18790`）、`remoteToken`（开启远程控制时自动生成）、`comfyStableMode`（ComfyUI 稳定模式，默认 `false`）、`comfyOutputDir`（ComfyUI 生成输出目录，空字符串表示使用 ComfyUI 默认目录，非空必须是绝对路径，否则返回 `INVALID_SETTINGS`）。
 - `theme: "system"` 时前端监听 `prefers-color-scheme` 跟随 Windows 深浅色实时切换，并同步 Tauri 原生标题栏主题；后端活动日志文案也随 `language` 切换。
 - 持久化位置：`%APPDATA%\com.aiguardian.desktop\settings.json`（由后端写入，不创建 `.env`）。
 - 窗口圆角：Windows 11 通过 `DwmSetWindowAttribute(DWMWA_WINDOW_CORNER_PREFERENCE)` 启用 DWM 原生圆角；Windows 10 自动回退为 `SetWindowRgn` 圆角区域（10 逻辑像素、按 DPI 缩放，最大化时取消裁剪，缩放时重建）。所有后台子进程（`nvidia-smi` / `netstat` / `taskkill` / `llama-server` / `python`）均以 `CREATE_NO_WINDOW` 启动，不弹出黑色控制台窗口。
@@ -103,13 +108,16 @@ AI-Guardian/
 - 跳转 ComfyUI 页面：AI 服务页 ComfyUI 卡片提供「打开 ComfyUI 页面」按钮，点击后由后端调用 Windows `ShellExecuteW` 以系统默认浏览器打开 `http://127.0.0.1:8188`（不启动额外控制台进程、无黑窗口）；ComfyUI 未运行（8188 未监听）或探测中时按钮禁用，若打开失败会在按钮下方显示后端返回的错误信息。
 - 调用记录页（侧栏「调用记录」`/calls`）：后端解析上述日志中的 `slot print_timing`（prompt eval / eval / total）三行，聚合为每次请求的提示词 token、首 token 耗时、生成 token、生成耗时、生成速度与总耗时；每 3 秒自动刷新，最新在前（最多 200 条）。调用时间为根据日志文件最后写入时间反推的估算值（误差约 1~2 秒）。点击任意一行可展开查看该次请求发送给模型的完整提示词（已应用聊天模板）：llama-server 以 `--log-prompts-dir C:\AI\llama.cpp\logs\ai-guardian-qwen4-prompts` 启动，每次请求写入一个以「启动以来毫秒数」命名的文件（每次启动 Qwen4 时清空），后端按任务耗时窗口将其配对到对应记录；单条提示词超过 1200 字符时在界面中截断并提示，完整内容仍在提示词目录中。
 - ComfyUI 生成记录：调用记录页顶部可切换「Qwen4 大模型 / ComfyUI 工作流」两个标签。ComfyUI 标签的数据来自 ComfyUI 自带的 `GET http://127.0.0.1:8188/history?max_items=200`：记录每次工作流执行的时间、状态（成功 / 失败 / 已取消）、耗时、输出数量、节点数，点击行可展开工作流中的文本提示词（`text` / `prompt` / `positive` / `negative` / `caption` / `string` / `value` 等输入）、节点流程（`标题 (class_type) → …`）以及失败时的错误信息。后端会把拉取到的记录合并缓存到 `C:\AI\ComfyUI\logs\ai-guardian-comfyui-calls.json`，因此 ComfyUI 停止后仍可查看历史记录；每次通过本应用启动 ComfyUI 时清空该缓存。界面每 3 秒刷新，单条提示词超过 1200 字符时截断并提示。
+- GPU 显存占用方：`sample_gpu()` 在原有显存 / 利用率 / 温度采样之后额外执行 `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader,nounits`，后端按服务 PID 与进程名（`llama-server` / `python`）把 GPU 进程映射为 **Qwen4-35B-A3B**、**ComfyUI H3** 与 **其他应用**（去重展示前 4 个进程名与进程总数），并随 `GpuSnapshotDto.consumers` 推送到总览「GPU 遥测 → 显存占用方」。服务在线但未出现在 GPU 进程列表中时仍列出并标注「服务在线 · 模型未加载」。本机 WDDM 驱动下 `used_memory` 常返回 `[N/A]`，此时占用方显示「占用中」/「—」，不伪造显存数值。
+- ComfyUI 生成进度：ComfyUI 的 WebSocket 进度事件只发给提交任务的浏览器客户端，外部进程收不到；因此后端启动时会把内嵌的轻量自定义节点 `ai_guardian_progress`（`comfy_progress_node.py`）幂等写入 `C:\AI\ComfyUI\ComfyUI\custom_nodes\ai_guardian_progress\__init__.py`。该节点在 `reset_progress_state` 时注册额外的 `ProgressHandler`，把当前 `prompt_id` / 节点 / 步数进度原子写入 `C:\AI\ComfyUI\logs\ai-guardian-comfy-progress.json`。Rust 后端每 500ms 轮询 `GET http://127.0.0.1:8188/queue` 与进度文件，换算状态（`idle` / `queued` / `running` / `offline`）、节点展示名（优先 `_meta.title`，其次 `class_type`）、步数与百分比，变化时通过 `comfy://progress` 事件推送到前端；总览「ComfyUI 生成进度」卡片与 AI 服务页 ComfyUI 卡片展示实时进度条、当前节点、步数、已用时与排队数量。未重启加载该节点或当前节点不上报步数时，仍展示运行状态、当前节点与耗时（进度显示「—」并提示当前节点未上报步数）。每次通过本应用启动 ComfyUI 时会删除旧的进度文件；进度文件通过 `prompt_id` 与当前运行任务匹配，避免展示上一次任务的残留进度。
+- ComfyUI 输出目录：设置 → ComfyUI 启动选项 →「生成输出目录」可填写 Windows 绝对路径（如 `D:\AI\ComfyUI-Output`，留空表示使用 ComfyUI 默认的 `output` 目录）。设置保存后由 `ServiceManager` 在下次启动 ComfyUI 时创建该目录并追加 `--output-directory <目录>`；修改后需重启 ComfyUI 生效。总览生成进度卡片、AI 服务页 ComfyUI 卡片与设置页均提供「打开输出目录 / 打开目录」按钮，由后端用资源管理器打开当前生效目录（`open_comfy_output`，目录不存在时自动创建）。
 
 ## 远程控制模式（Tailscale）
 
 - 默认关闭。在「设置 → 远程控制模式」打开开关后，后端（[remote.rs](src-tauri/src/remote.rs)）会通过 `tailscale ip -4` 获取本机 Tailscale IPv4 地址并绑定该地址的监听端口（默认 `18790`，避开 Windows Hyper-V/WSL 动态保留端口段；无 Tailscale 或绑定失败时回退 `0.0.0.0`，仍受令牌保护）。设置页显示运行状态、Tailscale IP 与完整访问地址（`http://<Tailscale IP>:<端口>/?token=<令牌>`），可一键复制。
 - 访问令牌：首次开启时后端用 Windows `BCryptGenRandom` 自动生成 32 位十六进制令牌并保存到 `settings.json`（`remoteToken`）；所有 `/api/*` 接口都要求 `?token=` 或请求头 `X-Auth-Token`，缺失或错误返回 `401`，令牌为空时一律拒绝。静态页面本身不含敏感数据，打开后也会从地址栏读取并保存令牌、再从地址栏移除。
 - 远程网页控制台（单文件 `src-tauri/src/remote_ui.html`，编译时嵌入 exe，无外部资源）：GPU 遥测（显存 / 利用率 / 温度）、Qwen4 与 ComfyUI 服务状态及 START / STOP（与桌面端共用同一 `execute_action`、全局动作锁与真实状态机）、活动日志、Qwen4 / ComfyUI 调用记录（可展开提示词与节点流程）；每 2 秒轮询刷新，支持中英文（跟随桌面端语言设置），窄屏自适应。
-- 远程接口：`GET /api/health`、`GET /api/snapshot`、`GET /api/activity`、`GET /api/qwen-calls`、`GET /api/comfy-calls`、`GET /api/comfy-url`、`POST /api/refresh`、`POST /api/activity/clear`、`POST /api/service/{qwen4|comfyui}/{start|stop}`。
+- 远程接口：`GET /api/health`、`GET /api/snapshot`、`GET /api/activity`、`GET /api/qwen-calls`、`GET /api/comfy-calls`、`GET /api/comfy-progress`、`GET /api/comfy-url`、`POST /api/refresh`、`POST /api/activity/clear`、`POST /api/service/{qwen4|comfyui}/{start|stop}`。
 - 跳转 ComfyUI：ComfyUI 只监听 `127.0.0.1:8188`，远程设备无法直连。远程控制服务运行时会在同一绑定地址（Tailscale IP，回退 `0.0.0.0`）上额外监听 TCP 转发端口 `18188`，把原始 TCP 连接转发到 `127.0.0.1:8188`（纯字节转发，HTTP 与 WebSocket 均透明通过，不做任何改写）；`GET /api/comfy-url` 返回该地址。远程控制台的 ComfyUI 卡片在服务在线时显示「打开 ComfyUI 页面」按钮，点击即在新标签页打开 `http://<Tailscale IP>:18188`。转发端口与远程控制台处于同一信任边界（仅 Tailscale 网络内可达，ComfyUI 自身无鉴权）；若 18188 被占用，仅记录一条活动日志警告，不影响远程控制台其他功能，按钮不显示。
 - 生命周期：应用启动时若已开启则自动恢复监听；关闭窗口 / 应用退出时停止监听线程；修改端口或令牌会自动重启服务。开启 / 启动失败会写入活动日志并在设置页显示错误。
 - 注意：其他设备需要安装并登录同一 Tailscale 网络；若无法访问，请在 Windows 防火墙中允许 `ai-guardian` 或放行该端口（远程控制台端口与 ComfyUI 转发端口 18188 均需放行）。
@@ -139,5 +147,6 @@ npm run tauri build -- --no-bundle
 ## 数据来源说明
 
 - GPU 采样固定执行：`nvidia-smi --query-gpu=memory.used,memory.total,utilization.gpu,temperature.gpu --format=csv,noheader,nounits`，因此仅显存 / 利用率 / 温度是真实采集值；型号标签沿用原 TUI 的 `NVIDIA GeForce RTX 4090`；功耗、时钟、风扇转速显示 `N/A`。
+- 显存占用进程列表来自 `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader,nounits`；Windows WDDM 驱动通常对 `used_memory` 返回 `[N/A]`，后端解析为 `None`，界面不显示猜测值。
 - 服务路径、端口、启动参数完全沿用 `src-tauri/src/services.rs` 中的原有实现，未做任何猜测或替换。
 - `started_at`（启动时间）当前采样未采集，前端显示 `N/A`。

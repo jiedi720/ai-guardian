@@ -1,6 +1,7 @@
 //! AI-Guardian Tauri 2 后端库：保留原有 ServiceManager / sample_gpu 业务逻辑，
 //! 通过独立异步任务采集状态，并以 Commands + Events 暴露给 React 前端。
 
+pub mod comfy_progress;
 pub mod commands;
 pub mod models;
 pub mod monitor;
@@ -205,6 +206,10 @@ pub fn run() {
                 let _ = window.show();
             }
             state::spawn_monitor_tasks(handle.clone(), state.clone());
+            // 安装 ComfyUI 进度上报扩展（缺失/变化时写入 custom_nodes，下次启动 ComfyUI 生效）
+            let _ = comfy_progress::ensure_progress_node();
+            // 启动 ComfyUI 生成进度采集线程（comfy://progress 事件）
+            comfy_progress::spawn(handle.clone());
             // 若设置中已开启远程控制模式，应用启动时自动恢复监听
             remote::reconcile(handle.clone(), state.clone(), &state.settings());
             let init_msg = state.pick("Monitor initialized", "监控已初始化");
@@ -229,8 +234,9 @@ pub fn run() {
                 if let Some(state) = window.try_state::<Arc<MonitorState>>() {
                     state.shutdown();
                 }
-                // 停止远程控制 HTTP 服务，避免残留监听线程
+                // 停止远程控制 HTTP 服务与进度采集线程，避免残留后台线程
                 remote::shutdown();
+                comfy_progress::shutdown();
                 let _ = window.hide();
                 let app = window.app_handle().clone();
                 std::thread::spawn(move || {
@@ -251,6 +257,7 @@ pub fn run() {
                     state.shutdown();
                 }
                 remote::shutdown();
+                comfy_progress::shutdown();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -265,6 +272,8 @@ pub fn run() {
             commands::get_app_version,
             commands::open_service_log,
             commands::open_comfyui_page,
+            commands::open_comfy_output,
+            commands::get_comfy_progress,
             commands::get_qwen_call_logs,
             commands::get_comfy_call_logs,
             commands::get_settings,

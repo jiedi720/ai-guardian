@@ -16,6 +16,7 @@ use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::models::{ComfyCallLogsDto, ComfyCallRecord, QwenCallLogsDto, QwenCallRecord};
@@ -142,6 +143,8 @@ pub struct ServiceManager {
     comfy_calls_file: String,
     /// ComfyUI 稳定模式开关：开启后启动参数追加 `--disable-dynamic-vram`。
     comfy_stable_mode: AtomicBool,
+    /// ComfyUI 生成视频输出目录（空字符串表示使用默认 `<comfy_cwd>\output`）。
+    comfy_output_dir: Mutex<String>,
 }
 
 impl Default for ServiceManager {
@@ -170,6 +173,7 @@ impl ServiceManager {
             comfy_log: r"C:\AI\ComfyUI\logs\ai-guardian-comfyui.log".into(),
             comfy_calls_file: r"C:\AI\ComfyUI\logs\ai-guardian-comfyui-calls.json".into(),
             comfy_stable_mode: AtomicBool::new(false),
+            comfy_output_dir: Mutex::new(String::new()),
         }
     }
 
@@ -188,8 +192,31 @@ impl ServiceManager {
         self.comfy_stable_mode.load(Ordering::SeqCst)
     }
 
+    /// 设置 ComfyUI 生成视频输出目录（空字符串表示使用 ComfyUI 默认目录）。
+    pub fn set_comfy_output_dir(&self, dir: String) {
+        *self.comfy_output_dir.lock().unwrap() = dir.trim().to_string();
+    }
+
+    /// 当前配置的 ComfyUI 输出目录（未配置时返回空字符串）。
+    pub fn comfy_output_dir(&self) -> String {
+        self.comfy_output_dir.lock().unwrap().clone()
+    }
+
+    /// 实际生效的 ComfyUI 输出目录：配置了自定义目录则用之，否则为 `<comfy_cwd>\output`。
+    pub fn resolved_comfy_output_dir(&self) -> String {
+        let configured = self.comfy_output_dir();
+        if configured.is_empty() {
+            Path::new(&self.comfy_cwd)
+                .join("output")
+                .to_string_lossy()
+                .to_string()
+        } else {
+            configured
+        }
+    }
+
     /// 生成 ComfyUI 启动参数（不含 `main.py`）：默认开启 SageAttention，
-    /// 稳定模式开启时追加 `--disable-dynamic-vram`。
+    /// 稳定模式开启时追加 `--disable-dynamic-vram`，配置了输出目录时追加 `--output-directory`。
     pub fn comfy_launch_args(&self) -> Vec<String> {
         let mut args = vec![
             "--listen".to_string(),
@@ -200,6 +227,11 @@ impl ServiceManager {
         ];
         if self.comfy_stable_mode() {
             args.push("--disable-dynamic-vram".to_string());
+        }
+        let output_dir = self.comfy_output_dir();
+        if !output_dir.is_empty() {
+            args.push("--output-directory".to_string());
+            args.push(output_dir);
         }
         args
     }
@@ -370,6 +402,15 @@ impl ServiceManager {
         let log_err = log.try_clone().context("复制 ComfyUI 日志句柄失败")?;
         // 清空上一次运行的生成记录缓存（ComfyUI 每次重启 /history 也会清空）
         let _ = std::fs::remove_file(&self.comfy_calls_file);
+        // 清空上一次的生成进度文件，避免展示过期进度
+        let _ = std::fs::remove_file(crate::comfy_progress::PROGRESS_FILE);
+
+        // 配置了自定义输出目录时先确保目录存在（启动参数里会带上 --output-directory）
+        let output_dir = self.comfy_output_dir();
+        if !output_dir.is_empty() {
+            std::fs::create_dir_all(&output_dir)
+                .with_context(|| format!("创建 ComfyUI 输出目录失败: {output_dir}"))?;
+        }
 
         // 4. 启动 ComfyUI 主进程（默认开启 SageAttention，参数与 Sage 加速启动器一致；
         //    稳定模式下额外追加 --disable-dynamic-vram）
@@ -565,6 +606,17 @@ impl ServiceManager {
         }
         open_url_in_browser(URL)?;
         Ok(URL.to_string())
+    }
+
+    /// 在资源管理器中打开 ComfyUI 生成视频的输出目录（不存在时自动创建）。
+    pub fn open_comfy_output(&self) -> Result<String> {
+        let dir = self.resolved_comfy_output_dir();
+        std::fs::create_dir_all(&dir).with_context(|| format!("创建输出目录失败: {dir}"))?;
+        hidden_command("explorer")
+            .arg(&dir)
+            .spawn()
+            .context("打开资源管理器失败")?;
+        Ok(dir)
     }
 }
 

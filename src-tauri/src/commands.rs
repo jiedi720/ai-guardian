@@ -106,6 +106,21 @@ pub fn open_comfyui_page(state: AppState) -> Result<String, ApiError> {
         .map_err(|e| ApiError::new("ACTION_FAILED", e.to_string()))
 }
 
+/// 在资源管理器中打开 ComfyUI 生成视频输出目录（目录不存在时自动创建），返回实际路径。
+#[tauri::command]
+pub fn open_comfy_output(state: AppState) -> Result<String, ApiError> {
+    state
+        .manager()
+        .open_comfy_output()
+        .map_err(|e| ApiError::new("ACTION_FAILED", e.to_string()))
+}
+
+/// 读取 ComfyUI 当前生成进度快照（idle / queued / running / offline）。
+#[tauri::command]
+pub fn get_comfy_progress() -> Result<crate::comfy_progress::ComfyProgressDto, ApiError> {
+    Ok(crate::comfy_progress::current())
+}
+
 /// 读取 Qwen4（llama-server）运行日志中的调用记录（最新在前，最多 200 条）。
 #[tauri::command]
 pub fn get_qwen_call_logs(state: AppState) -> Result<QwenCallLogsDto, ApiError> {

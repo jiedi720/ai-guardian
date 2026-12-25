@@ -6,6 +6,7 @@ import type {
   ActivityEntryDto,
   ApiError,
   ComfyCallLogsDto,
+  ComfyProgressDto,
   DashboardSnapshot,
   GpuStatusDto,
   GpuUpdateEvent,
@@ -25,6 +26,7 @@ export const EVENTS = {
   activityNew: "activity://new",
   activityCleared: "activity://cleared",
   monitorStatus: "monitor://status",
+  comfyProgress: "comfy://progress",
 } as const;
 
 /** 是否运行在 Tauri WebView 中（普通浏览器预览时给出明确错误） */
@@ -82,6 +84,16 @@ export function openServiceLog(serviceId: ServiceId) {
 /** 在系统默认浏览器中打开 ComfyUI 页面（服务未运行时后端返回错误） */
 export function openComfyuiPage() {
   return call<string>("open_comfyui_page");
+}
+
+/** 在资源管理器中打开 ComfyUI 生成视频输出目录（不存在时后端自动创建），返回实际路径 */
+export function openComfyOutput() {
+  return call<string>("open_comfy_output");
+}
+
+/** 读取 ComfyUI 当前生成进度快照 */
+export function getComfyProgress() {
+  return call<ComfyProgressDto>("get_comfy_progress");
 }
 
 /** 读取 Qwen4（llama-server）运行日志中解析出的调用记录（最新在前，最多 200 条） */

@@ -35,6 +35,26 @@ export interface GpuSnapshotDto {
   gpuClockMhz: number | null;
   memClockMhz: number | null;
   fanPct: number | null;
+  /** 显存占用方（哪个模型 / 应用在占用显存） */
+  consumers: GpuConsumerDto[];
+}
+
+/** 显存占用方：GPU 进程映射到已知模型 / 服务或其他应用 */
+export interface GpuConsumerDto {
+  /** 类型：qwen4（Qwen4-35B-A3B）/ comfyui（ComfyUI H3）/ other（其他应用） */
+  id: string;
+  /** 展示名称 */
+  name: string;
+  /** 进程名（其他应用为去重后的前几个进程名） */
+  process: string | null;
+  /** 进程 PID（其他应用为 null） */
+  pid: number | null;
+  /** 占用显存 MB（驱动不提供时为 null） */
+  usedMb: number | null;
+  /** 是否在 GPU 进程列表中实际检测到 */
+  active: boolean;
+  /** 进程数量 */
+  processCount: number;
 }
 
 export interface GpuHistoryPoint {
@@ -115,6 +135,8 @@ export interface Settings {
   remoteToken: string;
   /** ComfyUI 稳定模式：启动时追加 --disable-dynamic-vram（默认关闭） */
   comfyStableMode: boolean;
+  /** ComfyUI 生成视频输出目录（空字符串表示 ComfyUI 默认目录） */
+  comfyOutputDir: string;
 }
 
 /** `get_remote_status` 返回：远程控制服务运行状态与访问地址 */
@@ -219,4 +241,30 @@ export interface ComfyCallLogsDto {
   updatedAtMs: number | null;
   running: boolean;
   records: ComfyCallRecord[];
+}
+
+/** ComfyUI 生成进度状态：idle 空闲 / queued 排队中 / running 执行中 / offline 未运行 */
+export type ComfyProgressState = "idle" | "queued" | "running" | "offline";
+
+/** ComfyUI 当前生成进度（`comfy://progress` 事件载荷 / `get_comfy_progress` 返回值） */
+export interface ComfyProgressDto {
+  state: ComfyProgressState;
+  /** 当前执行的 prompt_id */
+  promptId: string | null;
+  /** 当前执行节点 id */
+  nodeId: string | null;
+  /** 当前执行节点名称（节点标题或 class_type） */
+  nodeName: string | null;
+  /** 当前节点已完成步数 / 已处理数量 */
+  value: number;
+  /** 当前节点总步数 / 总数量（0 表示该节点未上报步数） */
+  max: number;
+  /** 当前节点百分比（0-100；未上报步数时为 null） */
+  percent: number | null;
+  /** 队列中等待的任务数量 */
+  queuePending: number;
+  /** 本次生成开始时间（毫秒时间戳） */
+  startedAtMs: number | null;
+  /** 最近一次采集时间（毫秒时间戳） */
+  updatedAtMs: number;
 }

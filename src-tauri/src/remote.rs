@@ -498,6 +498,10 @@ async fn handle_connection(
         ("GET", "/api/comfy-calls") => {
             write_json(&mut stream, 200, &state.manager().comfy_call_logs())
         }
+        // ComfyUI 当前生成进度（与桌面端 comfy://progress 事件同一份快照）
+        ("GET", "/api/comfy-progress") => {
+            write_json(&mut stream, 200, &crate::comfy_progress::current())
+        }
         // ComfyUI 远程访问地址（TCP 转发端口已监听时返回 url，否则为 null）
         ("GET", "/api/comfy-url") => {
             let body = serde_json::json!({ "url": comfy_proxy_url() });

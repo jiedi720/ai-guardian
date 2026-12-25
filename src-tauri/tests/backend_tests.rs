@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use ai_guardian_lib::models::*;
-use ai_guardian_lib::monitor::GpuSnapshot;
+use ai_guardian_lib::monitor::{parse_compute_apps, GpuProcess, GpuSnapshot};
 use ai_guardian_lib::services::{ServiceId, ServiceManager, ServiceStatus};
 use ai_guardian_lib::state::{classify_service, MonitorState, ProbeFailure};
 
@@ -23,6 +23,7 @@ fn snap(used: u64, total: u64, util: u32, temp: u32) -> GpuSnapshot {
         mem_total_mb: total,
         util_gpu_pct: util,
         temp_c: temp,
+        processes: Vec::new(),
     }
 }
 
@@ -561,6 +562,7 @@ fn busy_flag_and_json_contract() {
     assert_eq!(v["settings"]["remoteEnabled"], false);
     assert_eq!(v["settings"]["remotePort"], 18790);
     assert_eq!(v["settings"]["comfyStableMode"], false);
+    assert_eq!(v["settings"]["comfyOutputDir"], "");
     assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
 
     // 错误格式契约
@@ -761,4 +763,201 @@ fn comfy_tunnel_forwards_bytes() {
 
     // 关闭浏览器侧连接，转发线程随之上行结束
     drop(browser);
+}
+
+/// 显存占用方映射：GPU 进程按 PID / 进程名归到 Qwen4 / ComfyUI，其余聚合为其他应用；
+/// 服务在线但未占用显存时仍列出但标记 active=false；JSON 字段为 camelCase。
+#[test]
+fn gpu_consumers_mapping() {
+    let processes = vec![
+        GpuProcess {
+            pid: 100,
+            name: "llama-server.exe".into(),
+            used_mb: Some(18240),
+        },
+        GpuProcess {
+            pid: 200,
+            name: "python.exe".into(),
+            used_mb: None,
+        },
+        GpuProcess {
+            pid: 300,
+            name: "brave.exe".into(),
+            used_mb: Some(512),
+        },
+        GpuProcess {
+            pid: 301,
+            name: "Brave.exe".into(),
+            used_mb: Some(128),
+        },
+    ];
+    let list = build_gpu_consumers(&processes, Some(100), true, Some(200), true);
+    assert_eq!(list.len(), 3);
+    assert_eq!(list[0].id, "qwen4");
+    assert_eq!(list[0].name, "Qwen4-35B-A3B");
+    assert!(list[0].active);
+    assert_eq!(list[0].pid, Some(100));
+    assert_eq!(list[0].used_mb, Some(18240));
+    assert_eq!(list[1].id, "comfyui");
+    assert_eq!(list[1].name, "ComfyUI H3");
+    assert!(list[1].active);
+    assert_eq!(list[1].used_mb, None);
+    assert_eq!(list[2].id, "other");
+    assert_eq!(list[2].process.as_deref(), Some("brave.exe"));
+    assert_eq!(list[2].process_count, 2);
+    assert_eq!(list[2].used_mb, Some(640));
+
+    // 其他应用中有进程显存未知时不伪造合计值
+    let mixed = build_gpu_consumers(&processes[1..], None, false, None, false);
+    assert_eq!(mixed.len(), 1);
+    assert_eq!(mixed[0].id, "other");
+    assert_eq!(mixed[0].used_mb, None);
+    assert_eq!(mixed[0].process_count, 3);
+
+    // ComfyUI 在线但未出现在 GPU 进程中：列出但 active=false
+    let idle_comfy = build_gpu_consumers(&[], None, false, Some(200), true);
+    assert_eq!(idle_comfy.len(), 1);
+    assert_eq!(idle_comfy[0].id, "comfyui");
+    assert!(!idle_comfy[0].active);
+    assert_eq!(idle_comfy[0].pid, None);
+
+    // 外部启动的 llama-server（PID 不匹配）也能按进程名识别
+    let external = build_gpu_consumers(&processes[..1], None, false, None, false);
+    assert_eq!(external.len(), 1);
+    assert_eq!(external[0].id, "qwen4");
+    assert!(external[0].active);
+
+    // 解析 nvidia-smi compute-apps 输出后可直接用于映射
+    let parsed = parse_compute_apps("200, C:\\AI\\ComfyUI\\venv\\Scripts\\python.exe, [N/A]\n");
+    assert_eq!(parsed.len(), 1);
+    let mapped = build_gpu_consumers(&parsed, None, false, Some(200), true);
+    assert_eq!(mapped[0].id, "comfyui");
+    assert!(mapped[0].active);
+
+    // JSON 契约：camelCase 字段
+    let v = serde_json::to_value(&list[0]).unwrap();
+    assert_eq!(v["id"], "qwen4");
+    assert_eq!(v["usedMb"], 18240);
+    assert_eq!(v["processCount"], 1);
+}
+
+/// ComfyUI 输出目录：默认空（使用 <comfy_cwd>\output），设置后启动参数追加 --output-directory，
+/// 相对路径被拒绝，旧版 settings.json 缺字段时默认为空。
+#[test]
+fn comfy_output_dir_settings_and_launch_args() {
+    let mgr = ServiceManager::new();
+    assert_eq!(mgr.comfy_output_dir(), "");
+    let default_dir = mgr.resolved_comfy_output_dir();
+    assert!(
+        default_dir.ends_with("output"),
+        "default dir: {default_dir}"
+    );
+    assert!(!mgr
+        .comfy_launch_args()
+        .contains(&"--output-directory".to_string()));
+
+    mgr.set_comfy_output_dir(r"D:\AI\Videos".into());
+    assert_eq!(mgr.comfy_output_dir(), r"D:\AI\Videos");
+    assert_eq!(mgr.resolved_comfy_output_dir(), r"D:\AI\Videos");
+    let args = mgr.comfy_launch_args();
+    let idx = args
+        .iter()
+        .position(|a| a == "--output-directory")
+        .expect("应包含 --output-directory");
+    assert_eq!(args[idx + 1], r"D:\AI\Videos");
+
+    // 校验：绝对路径通过（首尾空白被裁剪），相对路径被拒绝，空字符串表示默认
+    let ok = Settings {
+        comfy_output_dir: r"  D:\AI\Videos  ".into(),
+        ..Settings::default()
+    }
+    .validate()
+    .unwrap();
+    assert_eq!(ok.comfy_output_dir, r"D:\AI\Videos");
+
+    let bad = Settings {
+        comfy_output_dir: "relative/videos".into(),
+        ..Settings::default()
+    }
+    .validate();
+    assert_eq!(bad.unwrap_err().code, "INVALID_SETTINGS");
+
+    let empty = Settings {
+        comfy_output_dir: "   ".into(),
+        ..Settings::default()
+    }
+    .validate()
+    .unwrap();
+    assert_eq!(empty.comfy_output_dir, "");
+
+    // 序列化 camelCase 与旧配置兼容
+    let v = serde_json::to_value(Settings {
+        comfy_output_dir: r"D:\AI\Videos".into(),
+        ..Settings::default()
+    })
+    .unwrap();
+    assert_eq!(v["comfyOutputDir"], r"D:\AI\Videos");
+    let old = r#"{"autoRefresh":true,"gpuIntervalMs":2000,"probeIntervalMs":2000,"theme":"dark","animations":true,"language":"zh"}"#;
+    let parsed: Settings = serde_json::from_str(old).unwrap();
+    assert_eq!(parsed.comfy_output_dir, "");
+
+    // 状态中心创建时把输出目录同步给服务管理器
+    let shared = Arc::new(ServiceManager::new());
+    let state = MonitorState::new(
+        Arc::clone(&shared),
+        Settings {
+            comfy_output_dir: r"E:\Out".into(),
+            ..Settings::default()
+        },
+    );
+    assert_eq!(shared.comfy_output_dir(), r"E:\Out");
+    assert_eq!(state.settings().comfy_output_dir, r"E:\Out");
+}
+
+/// ComfyUI 进度：/queue 解析出运行中的 prompt、节点展示名与排队数量；DTO 序列化为 camelCase。
+#[test]
+fn comfy_progress_queue_parser_and_dto() {
+    use ai_guardian_lib::comfy_progress::{parse_queue_json, ComfyProgressDto};
+
+    let body = r#"{
+      "queue_running": [[7, "pid-abc", {
+        "7": {"class_type": "MiniMaxH3ImageToVideo", "inputs": {}, "_meta": {"title": "MiniMax H3 图生视频"}},
+        "12": {"class_type": "SamplerCustomAdvanced", "inputs": {}, "_meta": {"title": "SamplerCustomAdvanced"}},
+        "16": {"class_type": "SaveVideo", "inputs": {}}
+      }, {}, ["16"]]],
+      "queue_pending": [[8, "pid-def", {}, {}, ["16"]], [9, "pid-ghi", {}, {}, ["16"]]]
+    }"#;
+    let (running, nodes, pending) = parse_queue_json(body);
+    assert_eq!(running.as_deref(), Some("pid-abc"));
+    assert_eq!(pending, 2);
+    assert_eq!(
+        nodes.get("7").map(String::as_str),
+        Some("MiniMax H3 图生视频（MiniMaxH3ImageToVideo）")
+    );
+    assert_eq!(
+        nodes.get("12").map(String::as_str),
+        Some("SamplerCustomAdvanced")
+    );
+    assert_eq!(nodes.get("16").map(String::as_str), Some("SaveVideo"));
+
+    // 仅排队、无运行任务
+    let idle = r#"{"queue_running": [], "queue_pending": [[8, "pid-def", {}, {}, []]]}"#;
+    let (running, nodes, pending) = parse_queue_json(idle);
+    assert_eq!(running, None);
+    assert!(nodes.is_empty());
+    assert_eq!(pending, 1);
+
+    // 非法 JSON 不会 panic
+    let (running, nodes, pending) = parse_queue_json("oops");
+    assert_eq!(running, None);
+    assert!(nodes.is_empty());
+    assert_eq!(pending, 0);
+
+    // DTO 字段 camelCase，状态枚举为小写字符串
+    let v = serde_json::to_value(ComfyProgressDto::idle()).unwrap();
+    assert_eq!(v["state"], "idle");
+    assert_eq!(v["percent"], serde_json::Value::Null);
+    assert_eq!(v["queuePending"], 0);
+    assert!(v.get("startedAtMs").is_some());
+    assert!(v.get("updatedAtMs").is_some());
 }

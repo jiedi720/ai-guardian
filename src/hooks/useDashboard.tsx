@@ -15,6 +15,7 @@ import { computeSystemStatus, normalizeError } from "@/lib/utils";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   ActivityEntryDto,
+  ComfyProgressDto,
   GpuHistoryPoint,
   GpuUpdateEvent,
   MonitorStatusDto,
@@ -36,6 +37,21 @@ const DEFAULT_SETTINGS: Settings = {
   remotePort: 18790,
   remoteToken: "",
   comfyStableMode: false,
+  comfyOutputDir: "",
+};
+
+/** ComfyUI 生成进度初始值（等待首屏同步或事件推送） */
+const INITIAL_COMFY_PROGRESS: ComfyProgressDto = {
+  state: "idle",
+  promptId: null,
+  nodeId: null,
+  nodeName: null,
+  value: 0,
+  max: 0,
+  percent: null,
+  queuePending: 0,
+  startedAtMs: null,
+  updatedAtMs: 0,
 };
 
 const INITIAL_GPU: GpuUpdateEvent = {
@@ -77,6 +93,8 @@ export interface DashboardContextValue {
   services: Record<ServiceId, ServiceStatusDto>;
   serviceList: ServiceStatusDto[];
   history: GpuHistoryPoint[];
+  /** ComfyUI 当前生成进度（由 comfy://progress 事件实时推送） */
+  comfyProgress: ComfyProgressDto;
   recentActivity: ActivityEntryDto[];
   settings: Settings;
   settingsError: string | null;
@@ -108,6 +126,8 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
     comfyui: placeholderService("comfyui"),
   });
   const [history, setHistory] = useState<GpuHistoryPoint[]>([]);
+  const [comfyProgress, setComfyProgress] =
+    useState<ComfyProgressDto>(INITIAL_COMFY_PROGRESS);
   const [recentActivity, setRecentActivity] = useState<ActivityEntryDto[]>([]);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [settingsError, setSettingsError] = useState<string | null>(null);
@@ -125,12 +145,14 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
   /** 从后端拉取完整快照（首屏 / 窗口重新聚焦 / 前端重载时同步） */
   const sync = useCallback(async () => {
     try {
-      const [snap, gpuStatus] = await Promise.all([
+      const [snap, gpuStatus, progress] = await Promise.all([
         api.getDashboardSnapshot(),
         api.getGpuStatus(),
+        api.getComfyProgress(),
       ]);
       if (!mountedRef.current) return;
       setGpu(snap.gpu);
+      setComfyProgress(progress);
       const map: Record<ServiceId, ServiceStatusDto> = {
         qwen4: placeholderService("qwen4"),
         comfyui: placeholderService("comfyui"),
@@ -188,6 +210,9 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
         api.subscribe<MonitorStatusDto>(api.EVENTS.monitorStatus, (payload) => {
           setMonitor(payload);
           setSettings((prev) => ({ ...prev, autoRefresh: payload.autoRefresh }));
+        }),
+        api.subscribe<ComfyProgressDto>(api.EVENTS.comfyProgress, (payload) => {
+          setComfyProgress(payload);
         }),
       ]);
       if (disposed) {
@@ -342,6 +367,7 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
       services,
       serviceList,
       history,
+      comfyProgress,
       recentActivity,
       settings,
       settingsError,
@@ -365,6 +391,7 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
       services,
       serviceList,
       history,
+      comfyProgress,
       recentActivity,
       settings,
       settingsError,

@@ -6,6 +6,7 @@ import {
   Clock3,
   ExternalLink,
   FileText,
+  FolderOpen,
   Globe,
   Hash,
   HeartPulse,
@@ -20,11 +21,12 @@ import {
   resolvePending,
   serviceIcon,
 } from "@/components/services/ServiceCard";
+import { ComfyProgressBody } from "@/components/dashboard/ComfyProgress";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { useDashboard } from "@/hooks/useDashboard";
-import { openComfyuiPage, openServiceLog } from "@/lib/tauri";
+import { openComfyOutput, openComfyuiPage, openServiceLog } from "@/lib/tauri";
 import { cn, normalizeError, serviceStateLabel, serviceStateTone } from "@/lib/utils";
 import type { ServiceActionState, ServiceStatusDto } from "@/types";
 
@@ -96,13 +98,15 @@ export function ServiceDetail({
   onStop: () => void;
   delay?: number;
 }) {
-  const { lang, t } = useDashboard();
+  const { lang, t, comfyProgress } = useDashboard();
   const Icon = serviceIcon(service.id);
   const tone = serviceStateTone(service.state);
   const pending = resolvePending(service, action);
   const probing = service.state === "probing";
   // 打开 ComfyUI 页面失败时的后端错误信息（例如服务刚好停止）
   const [pageError, setPageError] = useState<string | null>(null);
+  // 打开输出目录失败时的后端错误信息
+  const [outputError, setOutputError] = useState<string | null>(null);
   // ComfyUI 页面仅在端口已监听时可跳转（探测中 / 未运行时禁用按钮）
   const comfyOnline = !probing && service.portListening;
 
@@ -213,7 +217,38 @@ export function ServiceDetail({
                 {t("svc.openComfyui")}
               </Button>
             )}
+            {service.id === "comfyui" && (
+              <Button
+                variant="ghost"
+                size="sm"
+                title={t("svc.openOutputTitle")}
+                onClick={() => {
+                  setOutputError(null);
+                  void openComfyOutput().catch((err) =>
+                    setOutputError(normalizeError(err).message),
+                  );
+                }}
+              >
+                <FolderOpen className="size-3.5" strokeWidth={1.9} />
+                {t("svc.openOutput")}
+              </Button>
+            )}
           </div>
+          {/* ComfyUI 生成中 / 排队中：在服务详情卡内同步展示实时进度 */}
+          {service.id === "comfyui" &&
+            (comfyProgress.state === "running" || comfyProgress.state === "queued") && (
+              <div className="surface-2 rounded-xl px-3.5 py-3">
+                <ComfyProgressBody progress={comfyProgress} />
+              </div>
+            )}
+          {outputError && (
+            <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-[var(--danger)]">
+              <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+              <span className="break-words">
+                {t("svc.openOutputFailed", { error: outputError })}
+              </span>
+            </p>
+          )}
           {pageError && (
             <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-[var(--danger)]">
               <AlertCircle className="mt-0.5 size-3.5 shrink-0" />

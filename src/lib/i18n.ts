@@ -114,6 +114,53 @@ const DICT: Record<string, [string, string]> = {
   ],
   "panel.utilRecent": ["Utilization — recent samples", "利用率 — 最近采样"],
   "panel.pts": ["{n} pts · {model}", "{n} 个采样点 · {model}"],
+  "panel.vramOwners": ["VRAM Owners", "显存占用方"],
+  "panel.vramOwnersNone": ["No GPU processes detected", "未检测到占用显存的进程"],
+  "panel.vramOwnerOther": ["Other apps", "其他应用"],
+  "panel.vramOwnerCount": ["{n} procs", "{n} 个进程"],
+  "panel.vramOwnerInactive": ["Online · model not loaded", "服务在线 · 模型未加载"],
+  "panel.vramOwnerActive": ["In use", "占用中"],
+
+  // ComfyUI 生成进度
+  "progress.title": ["ComfyUI Generation Progress", "ComfyUI 生成进度"],
+  "progress.desc": [
+    "Live execution progress of the workflow running in ComfyUI",
+    "ComfyUI 当前工作流的实时执行进度",
+  ],
+  "progress.state.idle": ["IDLE", "空闲"],
+  "progress.state.queued": ["QUEUED", "排队中"],
+  "progress.state.running": ["RUNNING", "生成中"],
+  "progress.state.offline": ["OFFLINE", "未运行"],
+  "progress.hint.idle": [
+    "ComfyUI is idle. Submit a workflow and its progress will appear here.",
+    "ComfyUI 当前空闲，提交工作流后这里会实时显示生成进度。",
+  ],
+  "progress.hint.queued": [
+    "{n} task(s) waiting in the queue.",
+    "队列中有 {n} 个任务等待执行。",
+  ],
+  "progress.hint.queuedNone": [
+    "A task is queued and waiting to start.",
+    "有任务正在排队，等待开始执行。",
+  ],
+  "progress.hint.offline": ["ComfyUI is not running.", "ComfyUI 未运行。"],
+  "progress.working": ["Executing workflow…", "正在执行工作流…"],
+  "progress.steps": ["Step {value} / {max}", "第 {value} / {max} 步"],
+  "progress.noStepProgress": [
+    "This node does not report step progress",
+    "当前节点未上报步数进度",
+  ],
+  "progress.elapsed": ["Elapsed {time}", "已用时 {time}"],
+  "progress.pending": ["{n} queued", "排队 {n} 个"],
+  "progress.openOutput": ["Open output folder", "打开输出目录"],
+  "progress.openOutputTitle": [
+    "Open the ComfyUI output folder in Explorer",
+    "在资源管理器中打开 ComfyUI 生成视频输出目录",
+  ],
+  "progress.openOutputFailed": [
+    "Failed to open output folder: {error}",
+    "打开输出目录失败：{error}",
+  ],
 
   // 图表
   "chart.waiting": ["Waiting for real samples…", "等待真实采样…"],
@@ -212,6 +259,15 @@ const DICT: Record<string, [string, string]> = {
     "请先启动 ComfyUI 再打开页面",
   ],
   "svc.openComfyuiFailed": ["Failed to open ComfyUI: {error}", "打开 ComfyUI 页面失败：{error}"],
+  "svc.openOutput": ["Open output folder", "打开输出目录"],
+  "svc.openOutputTitle": [
+    "Open the ComfyUI output folder in Explorer",
+    "在资源管理器中打开 ComfyUI 生成视频输出目录",
+  ],
+  "svc.openOutputFailed": [
+    "Failed to open output folder: {error}",
+    "打开输出目录失败：{error}",
+  ],
   "svc.starting": ["Starting service, waiting for backend result…", "正在启动服务，等待后端真实结果…"],
   "svc.stopping": ["Stopping service, waiting for backend result…", "正在停止服务，等待后端真实结果…"],
   "svc.btn.start": ["START", "启动"],
@@ -478,6 +534,31 @@ const DICT: Record<string, [string, string]> = {
     "启动时追加 --disable-dynamic-vram，规避 ComfyUI 0.47 通过 Dynamic VRAM 加载 H3 文本编码器时的偶发原生崩溃；生成耗时会增加约 1 分钟。修改后需重启 ComfyUI 生效。",
   ],
   "settings.comfyStableAria": ["Toggle ComfyUI stable mode", "切换 ComfyUI 稳定模式"],
+  "settings.comfyOutputDir": ["Output folder", "生成输出目录"],
+  "settings.comfyOutputDirDesc": [
+    "Folder where ComfyUI saves generated videos and images (passed as --output-directory). Leave empty to use ComfyUI's default output folder. Restart ComfyUI after changing this.",
+    "ComfyUI 生成视频与图片的保存目录（启动时作为 --output-directory 传入）。留空则使用 ComfyUI 默认输出目录。修改后需重启 ComfyUI 生效。",
+  ],
+  "settings.comfyOutputPlaceholder": [
+    "e.g. D:\\AI\\ComfyUI-Output (empty = default)",
+    "例如 D:\\AI\\ComfyUI-Output（留空 = 默认目录）",
+  ],
+  "settings.comfyOutputInvalid": [
+    "Please enter an absolute path such as D:\\AI\\ComfyUI-Output (or leave empty for the default folder)",
+    "请输入绝对路径，例如 D:\\AI\\ComfyUI-Output（留空表示使用默认目录）",
+  ],
+  "settings.comfyOpenOutput": ["Open folder", "打开目录"],
+  "settings.comfyOpenOutputTitle": [
+    "Open the effective output folder in Explorer",
+    "在资源管理器中打开当前生效的输出目录",
+  ],
+  "settings.comfyOutputCurrent": ["Effective folder: {path}", "当前生效目录：{path}"],
+  "settings.comfyOutputDefault": ["ComfyUI default output folder", "ComfyUI 默认输出目录"],
+  "settings.comfyOpened": ["Opened: {path}", "已打开：{path}"],
+  "settings.comfyOpenFailed": [
+    "Failed to open output folder: {error}",
+    "打开输出目录失败：{error}",
+  ],
   "settings.about": ["About", "关于"],
   "settings.aboutDesc": ["AI-Guardian Desktop · Tauri 2 + React", "AI-Guardian 桌面版 · Tauri 2 + React"],
   "about.version": ["Version", "版本"],

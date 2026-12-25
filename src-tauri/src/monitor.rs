@@ -17,6 +17,16 @@ fn hidden_command(program: impl AsRef<OsStr>) -> Command {
     cmd
 }
 
+/// GPU 上的一个进程（来自 nvidia-smi --query-compute-apps）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GpuProcess {
+    pub pid: u32,
+    /// 可执行文件名（去掉目录，如 python.exe / llama-server.exe）
+    pub name: String,
+    /// 占用显存 MB（WDDM 驱动常返回 [N/A]，此时为 None）
+    pub used_mb: Option<u64>,
+}
+
 /// 一次 GPU 采样结果。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GpuSnapshot {
@@ -24,6 +34,8 @@ pub struct GpuSnapshot {
     pub mem_total_mb: u64,
     pub util_gpu_pct: u32,
     pub temp_c: u32,
+    /// 当前占用 GPU 的进程列表（用于判断哪个模型 / 服务在占用显存）
+    pub processes: Vec<GpuProcess>,
 }
 
 impl GpuSnapshot {
@@ -48,6 +60,61 @@ fn parse_metric(text: &str) -> f64 {
     text.trim().parse::<f64>().unwrap_or(0.0)
 }
 
+/// 取可执行文件名（去掉路径，仅保留最后一段），并去除首尾空白与引号。
+fn normalize_process_name(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('"');
+    trimmed
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
+/// 解析 `nvidia-smi --query-compute-apps=pid,process_name,used_memory` 的 CSV 输出。
+/// 每行形如 `1234, C:\path\python.exe, [N/A]` 或 `1234, python.exe, 512`；
+/// 进程名可能带路径与空格、显存可能为 [N/A]，无法解析的行直接跳过。
+pub fn parse_compute_apps(text: &str) -> Vec<GpuProcess> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((pid_part, rest)) = line.split_once(',') else {
+            continue;
+        };
+        let Some((name_part, mem_part)) = rest.rsplit_once(',') else {
+            continue;
+        };
+        let Ok(pid) = pid_part.trim().parse::<u32>() else {
+            continue;
+        };
+        let name = normalize_process_name(name_part);
+        if name.is_empty() {
+            continue;
+        }
+        let used_mb = mem_part
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .map(|v| v.round() as u64);
+        out.push(GpuProcess { pid, name, used_mb });
+    }
+    out
+}
+
+/// 查询当前占用 GPU 的进程列表；查询失败返回空列表，不影响主采样结果。
+fn query_compute_apps() -> Vec<GpuProcess> {
+    let args = [
+        "--query-compute-apps=pid,process_name,used_memory",
+        "--format=csv,noheader,nounits",
+    ];
+    match hidden_command("nvidia-smi").args(args).output() {
+        Ok(o) => parse_compute_apps(&String::from_utf8_lossy(&o.stdout)),
+        Err(_) => Vec::new(),
+    }
+}
+
 /// 采样一次 GPU 状态（走 nvidia-smi，输出 CSV noheader）。
 pub fn sample_gpu() -> GpuSnapshot {
     let args = [
@@ -68,6 +135,7 @@ pub fn sample_gpu() -> GpuSnapshot {
             }
         }
     }
+    snap.processes = query_compute_apps();
     snap
 }
 
@@ -83,6 +151,7 @@ mod tests {
             mem_total_mb: 24000,
             util_gpu_pct: 12,
             temp_c: 33,
+            processes: vec![],
         };
         assert_eq!(s.mem_used_pct(), 10);
         assert_eq!(s.mem_free_mb(), 21600);
@@ -96,5 +165,26 @@ mod tests {
         assert_eq!(parse_metric("31").round() as u32, 31);
         assert_eq!(parse_metric(" 540 ").round() as u64, 540);
         assert_eq!(parse_metric("[N/A]"), 0.0);
+    }
+
+    /// 解析 compute-apps 输出：带路径的进程名、N/A 显存、数值显存与非法行均正确处理。
+    #[test]
+    fn parses_compute_apps_csv() {
+        let text = "21336, C:\\AI\\ComfyUI\\venv\\Scripts\\python.exe, [N/A]\n\
+                    21468, llama-server.exe, 18240\n\
+                    4242, \"C:\\Program Files\\Brave\\brave.exe\", 512.4\n\
+                    999, \"C:\\Windows\\explorer.exe\"\n\
+                    garbage line\n";
+        let procs = parse_compute_apps(text);
+        assert_eq!(procs.len(), 3);
+        assert_eq!(procs[0].pid, 21336);
+        assert_eq!(procs[0].name, "python.exe");
+        assert_eq!(procs[0].used_mb, None);
+        assert_eq!(procs[1].name, "llama-server.exe");
+        assert_eq!(procs[1].used_mb, Some(18240));
+        assert_eq!(procs[2].pid, 4242);
+        assert_eq!(procs[2].name, "brave.exe");
+        assert_eq!(procs[2].used_mb, Some(512));
+        assert!(parse_compute_apps("").is_empty());
     }
 }
