@@ -117,6 +117,6 @@ npm run tauri build -- --no-bundle
 
 ## 数据来源说明
 
-- GPU 采样固定执行：`nvidia-smi --query-gpu=memory.used,memory.total,utilization.gpu,temperature.gpu --format=csv,noheader,nounits`，因此仅显存 / 利用率 / 温度是真实采集值；型号标签沿用原 TUI 的 `NVIDIA GeForce RTX 4090`；功耗、时钟、风扇转速显示 `N/A`。
+- GPU 采样执行：`nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu --format=csv,noheader,nounits`，GPU 型号与显存 / 利用率 / 温度均从当前设备实时读取；功耗、时钟、风扇转速显示 `N/A`。
 - 服务路径、端口、启动参数完全沿用 `src-tauri/src/services.rs` 中的原有实现，未做任何猜测或替换。
 - `started_at`（启动时间）当前采样未采集，前端显示 `N/A`。
