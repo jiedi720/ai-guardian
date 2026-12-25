@@ -277,7 +277,7 @@ impl MonitorState {
     /// 请求应用退出：后台循环检测到后自行结束。
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
-        self.wake.notify_waiters();
+        self.wake();
     }
 
     /// 是否已请求退出。
