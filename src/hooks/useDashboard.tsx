@@ -117,29 +117,35 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
   });
   const [refreshing, setRefreshing] = useState(false);
   const mountedRef = useRef(true);
+  // 快照请求期间若收到事件，实时事件优先，避免旧快照覆盖新状态。
+  const eventRevisionRef = useRef(0);
 
   /** 从后端拉取完整快照（首屏 / 窗口重新聚焦 / 前端重载时同步） */
   const sync = useCallback(async () => {
+    const revisionAtStart = eventRevisionRef.current;
     try {
       const [snap, gpuStatus] = await Promise.all([
         api.getDashboardSnapshot(),
         api.getGpuStatus(),
       ]);
       if (!mountedRef.current) return;
-      setGpu(snap.gpu);
-      const map: Record<ServiceId, ServiceStatusDto> = {
-        qwen4: placeholderService("qwen4"),
-        comfyui: placeholderService("comfyui"),
-      };
-      for (const s of snap.services) map[s.id] = s;
-      setServices(map);
-      setRecentActivity(snap.activity);
       setSettings(snap.settings);
       setMonitor(snap.monitor);
       setVersion(snap.version);
-      setHistory(gpuStatus.history);
       setConnection("live");
       setLastSyncedAt(Date.now());
+
+      if (eventRevisionRef.current === revisionAtStart) {
+        setGpu(snap.gpu);
+        const map: Record<ServiceId, ServiceStatusDto> = {
+          qwen4: placeholderService("qwen4"),
+          comfyui: placeholderService("comfyui"),
+        };
+        for (const service of snap.services) map[service.id] = service;
+        setServices(map);
+        setRecentActivity(snap.activity);
+        setHistory(gpuStatus.history);
+      }
     } catch {
       if (mountedRef.current) setConnection("offline");
     }
@@ -152,9 +158,9 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
     let unlisteners: Array<() => void> = [];
 
     void (async () => {
-      await sync();
       const subs = await Promise.all([
         api.subscribe<GpuUpdateEvent>(api.EVENTS.gpuUpdated, (payload) => {
+          eventRevisionRef.current += 1;
           setConnection("live");
           setLastSyncedAt(Date.now());
           setGpu({ ...payload, point: null });
@@ -169,19 +175,23 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
           }
         }),
         api.subscribe<ServiceStatusDto>(api.EVENTS.serviceUpdated, (payload) => {
+          eventRevisionRef.current += 1;
           setConnection("live");
           setLastSyncedAt(Date.now());
           setServices((prev) => ({ ...prev, [payload.id]: payload }));
         }),
         api.subscribe<ActivityEntryDto>(api.EVENTS.activityNew, (entry) => {
+          eventRevisionRef.current += 1;
           setRecentActivity((prev) =>
             [entry, ...prev.filter((e) => e.id !== entry.id)].slice(0, 12),
           );
         }),
         api.subscribe<unknown>(api.EVENTS.activityCleared, () => {
+          eventRevisionRef.current += 1;
           setRecentActivity([]);
         }),
         api.subscribe<MonitorStatusDto>(api.EVENTS.monitorStatus, (payload) => {
+          eventRevisionRef.current += 1;
           setMonitor(payload);
           setSettings((prev) => ({ ...prev, autoRefresh: payload.autoRefresh }));
         }),
@@ -191,6 +201,7 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
         return;
       }
       unlisteners = subs;
+      await sync();
     })();
 
     // 窗口重新进入前台时重新同步状态
