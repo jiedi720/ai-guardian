@@ -19,11 +19,20 @@ fn make_state() -> MonitorState {
 /// 构造 GPU 快照。
 fn snap(used: u64, total: u64, util: u32, temp: u32) -> GpuSnapshot {
     GpuSnapshot {
+        model: "NVIDIA GeForce RTX 4090".to_string(),
         mem_used_mb: used,
         mem_total_mb: total,
         util_gpu_pct: util,
         temp_c: temp,
     }
+}
+
+#[test]
+fn wake_generation_tracks_notifications() {
+    let state = make_state();
+    let before = state.wake_generation();
+    state.wake();
+    assert_eq!(state.wake_generation(), before + 1);
 }
 
 /// 构造在线服务状态。
@@ -56,7 +65,7 @@ fn gpu_success_failure_stale_and_recovery() {
     let dto = applied.update.snapshot.as_ref().unwrap();
     assert_eq!(dto.mem_used_pct, 10);
     assert_eq!(dto.mem_free_mb, 21600);
-    assert_eq!(dto.model, GPU_MODEL_LABEL);
+    assert_eq!(dto.model, "NVIDIA GeForce RTX 4090");
     assert!(dto.power_w.is_none());
     assert_eq!(applied.activity.as_ref().unwrap().0, "ok");
     assert_eq!(state.gpu_status().history.len(), 1);

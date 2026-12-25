@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "fix/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Frontend typecheck and build
+        run: npm run build
+      - name: Rust formatting
+        working-directory: src-tauri
+        run: cargo fmt --check
+      - name: Rust check
+        working-directory: src-tauri
+        run: cargo check
+      - name: Rust tests
+        working-directory: src-tauri
+        run: cargo test
+      - name: Tauri application build
+        run: npm run tauri build -- --no-bundle
