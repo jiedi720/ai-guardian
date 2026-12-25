@@ -713,7 +713,8 @@ fn remote_auth_and_url_helpers() {
     assert_eq!(query_param("", "token"), None);
 }
 
-/// ComfyUI TCP 转发：客户端连接经 `pipe_comfy` 转发到上游回显服务后，数据能原样往返。
+/// ComfyUI TCP 转发：客户端连接经 `pipe_comfy` 转发到上游回显服务后，数据能原样往返；
+/// 且从非阻塞监听 socket 继承非阻塞模式的连接也必须被改回阻塞（Windows 特有行为）。
 #[test]
 fn comfy_tunnel_forwards_bytes() {
     use ai_guardian_lib::remote::pipe_comfy;
@@ -721,23 +722,31 @@ fn comfy_tunnel_forwards_bytes() {
     use std::net::{TcpListener, TcpStream};
     use std::time::Duration;
 
-    // 上游回显服务（模拟 ComfyUI 的 127.0.0.1:8188）
+    // 上游回显服务（模拟 ComfyUI 的 127.0.0.1:8188）：收到请求后延迟 100ms 再回写，
+    // 模拟静态文件响应较慢的场景，验证上行不会因 WouldBlock 提前半关闭
     let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
     let upstream_port = upstream.local_addr().unwrap().port();
     std::thread::spawn(move || {
         if let Ok((mut s, _)) = upstream.accept() {
             let mut buf = [0u8; 64];
             if let Ok(n) = s.read(&mut buf) {
+                std::thread::sleep(Duration::from_millis(100));
                 let _ = s.write_all(&buf[..n]);
             }
         }
     });
 
-    // 模拟「浏览器 ↔ 转发端口」这一侧的连接对
+    // 模拟「浏览器 ↔ 转发端口」这一侧的连接对；监听 socket 设为非阻塞（与生产代码一致）
     let front = TcpListener::bind("127.0.0.1:0").unwrap();
+    front.set_nonblocking(true).unwrap();
     let front_port = front.local_addr().unwrap().port();
     let mut browser = TcpStream::connect(("127.0.0.1", front_port)).unwrap();
-    let (tunnel_side, _) = front.accept().unwrap();
+    let tunnel_side = loop {
+        match front.accept() {
+            Ok((s, _)) => break s,
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
     std::thread::spawn(move || pipe_comfy(tunnel_side, upstream_port));
 
     browser

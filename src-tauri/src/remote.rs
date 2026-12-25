@@ -268,6 +268,9 @@ fn start_comfy_tunnel(bind_ip: &str, stop: Arc<AtomicBool>) -> std::io::Result<J
             while !stop.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((client, _peer)) => {
+                        // 监听 socket 为非阻塞模式；Windows 下 accept 出的连接会继承该模式，
+                        // 必须显式改回阻塞，否则转发线程读写会立刻返回 WouldBlock 并提前半关闭上游
+                        let _ = client.set_nonblocking(false);
                         let _ = std::thread::Builder::new()
                             .name("comfy-tunnel-conn".into())
                             .spawn(move || pipe_comfy(client, COMFY_LOCAL_PORT));
@@ -289,6 +292,7 @@ pub fn pipe_comfy(client: TcpStream, upstream_port: u16) {
         // 上游（ComfyUI）未运行：直接关闭客户端连接
         return;
     };
+    let _ = client.set_nonblocking(false);
     let _ = client.set_nodelay(true);
     let _ = upstream.set_nodelay(true);
     let (Ok(client_r), Ok(upstream_w), Ok(client_w), Ok(upstream_r)) = (
