@@ -165,6 +165,7 @@ pub struct MonitorState {
     settings: RwLock<Settings>,
     inner: Mutex<Inner>,
     wake: Notify,
+    wake_generation: AtomicU64,
     shutdown: AtomicBool,
     gpu_busy: Arc<AtomicBool>,
     qwen_busy: Arc<AtomicBool>,
@@ -187,6 +188,7 @@ impl MonitorState {
             settings: RwLock::new(settings),
             inner: Mutex::new(Inner::new()),
             wake: Notify::new(),
+            wake_generation: AtomicU64::new(0),
             shutdown: AtomicBool::new(false),
             gpu_busy: Arc::new(AtomicBool::new(false)),
             qwen_busy: Arc::new(AtomicBool::new(false)),
@@ -252,7 +254,6 @@ impl MonitorState {
     ) -> Result<Settings, ApiError> {
         use tauri::Manager;
         let validated = settings.validate()?;
-        *self.settings.write().unwrap() = validated.clone();
         let dir = app
             .path()
             .app_config_dir()
@@ -261,8 +262,10 @@ impl MonitorState {
             .map_err(|e| ApiError::new("IO_ERROR", format!("create config dir failed: {e}")))?;
         let text = serde_json::to_string_pretty(&validated)
             .map_err(|e| ApiError::new("IO_ERROR", format!("serialize settings failed: {e}")))?;
+        // 先确保磁盘写入成功，再更新内存，避免失败时 UI 与持久化配置分叉。
         std::fs::write(dir.join("settings.json"), text)
             .map_err(|e| ApiError::new("IO_ERROR", format!("write settings failed: {e}")))?;
+        *self.settings.write().unwrap() = validated.clone();
         // 打开自动刷新时立即触发一轮全量刷新
         if validated.auto_refresh {
             self.request_force_all();
@@ -284,7 +287,13 @@ impl MonitorState {
 
     /// 唤醒所有等待中的任务循环（设置变更 / 手动刷新 / 退出）。
     pub fn wake(&self) {
+        self.wake_generation.fetch_add(1, Ordering::SeqCst);
         self.wake.notify_waiters();
+    }
+
+    /// 当前唤醒世代号。任务循环用它检测注册监听前发生的唤醒，避免丢失刷新请求。
+    pub fn wake_generation(&self) -> u64 {
+        self.wake_generation.load(Ordering::SeqCst)
     }
 
     // ------------------------------------------------------------ 强制刷新标记
@@ -712,16 +721,24 @@ pub fn spawn_monitor_tasks(app: AppHandle, state: Arc<MonitorState>) {
 }
 
 /// 等待下一轮采样：间隔到达 / 被唤醒（设置变更、手动刷新、退出）。
-async fn wait_next(state: &MonitorState, interval_ms: u64) {
+async fn wait_next(state: &MonitorState, interval_ms: u64, observed_generation: u64) {
+    // 先注册通知，再检查世代号：通知若发生在循环检查与 await 之间，也不会丢失。
+    let notified = state.wake.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    if state.wake_generation() != observed_generation {
+        return;
+    }
     tokio::select! {
         _ = tokio::time::sleep(Duration::from_millis(interval_ms)) => {}
-        _ = state.wake.notified() => {}
+        _ = &mut notified => {}
     }
 }
 
 /// GPU 独立采样循环。
 async fn gpu_loop(app: AppHandle, state: Arc<MonitorState>) {
     loop {
+        let observed_generation = state.wake_generation();
         if state.is_shutdown() {
             break;
         }
@@ -733,7 +750,7 @@ async fn gpu_loop(app: AppHandle, state: Arc<MonitorState>) {
         if state.is_shutdown() {
             break;
         }
-        wait_next(&state, state.settings().gpu_interval_ms).await;
+        wait_next(&state, state.settings().gpu_interval_ms, observed_generation).await;
     }
 }
 
@@ -777,6 +794,7 @@ async fn gpu_once(app: &AppHandle, state: &Arc<MonitorState>) {
 /// 服务独立探测循环。
 async fn service_loop(app: AppHandle, state: Arc<MonitorState>, sid: ServiceId) {
     loop {
+        let observed_generation = state.wake_generation();
         if state.is_shutdown() {
             break;
         }
@@ -788,7 +806,7 @@ async fn service_loop(app: AppHandle, state: Arc<MonitorState>, sid: ServiceId) 
         if state.is_shutdown() {
             break;
         }
-        wait_next(&state, state.settings().probe_interval_ms).await;
+        wait_next(&state, state.settings().probe_interval_ms, observed_generation).await;
     }
 }
 
