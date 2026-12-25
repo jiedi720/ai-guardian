@@ -5,11 +5,14 @@ import type {
   ActionResultDto,
   ActivityEntryDto,
   ApiError,
+  ComfyCallLogsDto,
   DashboardSnapshot,
   GpuStatusDto,
   GpuUpdateEvent,
   MonitorStatusDto,
+  QwenCallLogsDto,
   RefreshResultDto,
+  RemoteStatusDto,
   ServiceId,
   ServiceStatusDto,
   Settings,
@@ -71,6 +74,26 @@ export function refreshAll() {
   return call<RefreshResultDto>("refresh_all");
 }
 
+/** 在资源管理器中定位并选中指定服务的运行日志文件 */
+export function openServiceLog(serviceId: ServiceId) {
+  return call<string>("open_service_log", { serviceId });
+}
+
+/** 在系统默认浏览器中打开 ComfyUI 页面（服务未运行时后端返回错误） */
+export function openComfyuiPage() {
+  return call<string>("open_comfyui_page");
+}
+
+/** 读取 Qwen4（llama-server）运行日志中解析出的调用记录（最新在前，最多 200 条） */
+export function getQwenCallLogs() {
+  return call<QwenCallLogsDto>("get_qwen_call_logs");
+}
+
+/** 读取 ComfyUI 工作流执行记录（来自 /history 与本地缓存，最新在前，最多 200 条） */
+export function getComfyCallLogs() {
+  return call<ComfyCallLogsDto>("get_comfy_call_logs");
+}
+
 /** 读取全部活动日志 */
 export function getActivityLogs() {
   return call<ActivityEntryDto[]>("get_activity_logs");
@@ -94,6 +117,11 @@ export function getSettings() {
 /** 更新设置（后端校验、持久化并立即生效） */
 export function updateSettings(settings: Settings) {
   return call<Settings>("update_settings", { settings });
+}
+
+/** 读取远程控制服务状态（是否运行、访问地址、Tailscale IP、最近错误） */
+export function getRemoteStatus() {
+  return call<RemoteStatusDto>("get_remote_status");
 }
 
 /** 订阅后端事件；非 Tauri 环境返回空清理函数 */

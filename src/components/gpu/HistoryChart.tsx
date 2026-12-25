@@ -16,12 +16,12 @@ import { useDashboard } from "@/hooks/useDashboard";
 
 const TOOLTIP_STYLE = {
   background: "var(--surface-solid)",
-  border: "1px solid var(--border-highlight)",
-  borderRadius: 12,
-  boxShadow: "0 16px 40px -20px rgba(0, 0, 0, 0.8)",
+  border: "1px solid var(--border-default)",
+  borderRadius: 10,
+  boxShadow: "0 16px 40px -20px rgba(0, 0, 0, 0.75)",
   fontSize: 12,
   color: "var(--text-primary)",
-  padding: "8px 12px",
+  padding: "8px 10px",
 } as const;
 
 /** 实时利用率迷你曲线（Overview 面板使用） */
@@ -30,15 +30,15 @@ export function LiveUtilChart({ data }: { data: GpuChartPoint[] }) {
   const gid = useId().replace(/:/g, "");
   if (data.length === 0) {
     return (
-      <div className="flex h-[200px] items-center justify-center text-xs text-ink-3">
+      <div className="flex h-[190px] items-center justify-center text-xs text-ink-3">
         {t("chart.waiting")}
       </div>
     );
   }
   return (
-    <div className="h-[200px] w-full">
+    <div className="h-[190px] w-full">
       <ResponsiveContainer width="100%" height="100%">
-        <AreaChart data={data} margin={{ top: 8, right: 6, left: -14, bottom: 0 }}>
+        <AreaChart data={data} margin={{ top: 14, right: 6, left: 0, bottom: 0 }}>
           <defs>
             <linearGradient id={`live-${gid}`} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.42} />
@@ -93,7 +93,7 @@ export function TelemetryChart({
   const gid = useId().replace(/:/g, "");
   if (data.length === 0) {
     return (
-      <div className="flex h-[200px] items-center justify-center text-xs text-ink-3">
+      <div className="flex h-[190px] items-center justify-center text-xs text-ink-3">
         {t("chart.empty")}
       </div>
     );
@@ -127,10 +127,10 @@ export function TelemetryChart({
   );
 
   return (
-    <div className="h-[200px] w-full">
+    <div className="h-[190px] w-full">
       <ResponsiveContainer width="100%" height="100%">
         {variant === "area" ? (
-          <AreaChart data={data} margin={{ top: 8, right: 6, left: -10, bottom: 0 }}>
+          <AreaChart data={data} margin={{ top: 14, right: 6, left: 0, bottom: 0 }}>
             <defs>
               <linearGradient id={`area-${gid}`} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor={color} stopOpacity={0.38} />
@@ -151,7 +151,7 @@ export function TelemetryChart({
             />
           </AreaChart>
         ) : (
-          <LineChart data={data} margin={{ top: 8, right: 6, left: -10, bottom: 0 }}>
+          <LineChart data={data} margin={{ top: 14, right: 6, left: 0, bottom: 0 }}>
             {axes}
             {tooltip}
             <Line

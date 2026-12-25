@@ -1,5 +1,6 @@
+import type { ReactNode } from "react";
 import { motion } from "motion/react";
-import { AlertTriangle, Cpu, Thermometer, Zap } from "lucide-react";
+import { AlertTriangle, Cpu, PlugZap, Thermometer, Zap } from "lucide-react";
 
 import { LiveUtilChart } from "@/components/gpu/HistoryChart";
 import { AnimatedNumber } from "@/components/ui/animated-number";
@@ -10,7 +11,31 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useDashboard } from "@/hooks/useDashboard";
 import { formatGb, gpuStateLabel, gpuStateTone, toGb } from "@/lib/utils";
 
-/** Overview 第二排：GPU 主监控面板（显存 / 利用率 / 温度 / 实时曲线） */
+/** 主面板指标条中的单个指标（无独立卡片，仅用分隔线区分） */
+function StripMetric({
+  icon,
+  label,
+  children,
+}: {
+  icon: ReactNode;
+  label: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="min-w-0 px-3.5 first:pl-0 last:pr-0">
+      <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-ink-3">
+        {icon}
+        <span className="truncate">{label}</span>
+      </div>
+      <div className="mt-1.5 text-[20px] font-semibold leading-none text-ink tabular">{children}</div>
+    </div>
+  );
+}
+
+/**
+ * Overview GPU 主监控面板：显存 / 利用率 / 温度 / 功耗 / 实时曲线整合在单个一级面板内，
+ * 内部指标使用一条共享表面 + 分隔线，不再拆成多个独立小卡片。
+ */
 export function GpuPanel() {
   const { gpu, history, settings, lang, t } = useDashboard();
   const snap = gpu.snapshot;
@@ -24,6 +49,7 @@ export function GpuPanel() {
   }));
 
   const tone = gpuStateTone(gpu.state);
+  const powerText = snap?.powerW != null ? `${snap.powerW.toFixed(1)} W` : "N/A";
 
   return (
     <Card className="overflow-hidden">
@@ -45,10 +71,10 @@ export function GpuPanel() {
           </span>
         </div>
       </CardHeader>
-      <CardContent className="pt-1">
+      <CardContent className="pt-1.5">
         {!snap ? (
           gpu.state === "error" ? (
-            <div className="flex flex-col items-start gap-3 rounded-xl border border-[rgba(240,120,120,0.3)] bg-[var(--danger-soft)] p-5">
+            <div className="flex flex-col items-start gap-2.5 rounded-xl bg-[var(--danger-soft)] p-4">
               <div className="flex items-center gap-2 text-sm font-medium text-[var(--danger)]">
                 <AlertTriangle className="size-4" />
                 {t("panel.samplerError")}
@@ -61,23 +87,22 @@ export function GpuPanel() {
               </p>
             </div>
           ) : (
-            <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
+            <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
               <div className="space-y-4">
                 <Skeleton className="h-8 w-48" />
                 <Skeleton className="h-2 w-full" />
-                <Skeleton className="h-4 w-full" />
-                <Skeleton className="h-4 w-2/3" />
+                <Skeleton className="h-[72px] w-full" />
               </div>
-              <Skeleton className="h-[200px] w-full" />
+              <Skeleton className="h-[190px] w-full" />
             </div>
           )
         ) : (
-          <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
-            {/* 左：显存与关键指标 */}
-            <div className="space-y-5">
+          <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
+            {/* 左：显存 + 关键指标条 */}
+            <div className="space-y-4">
               <div>
                 <div className="flex items-baseline justify-between">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-3">
+                  <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-3">
                     {t("panel.vramUsage")}
                   </span>
                   <span className="text-[11px] text-ink-3 tabular">
@@ -85,7 +110,7 @@ export function GpuPanel() {
                   </span>
                 </div>
                 <div className="mt-2 flex items-end gap-2">
-                  <span className="text-[34px] font-semibold leading-none tracking-tight text-ink tabular">
+                  <span className="text-[32px] font-semibold leading-none tracking-tight text-ink tabular">
                     <AnimatedNumber value={snap.memUsedPct} decimals={1} suffix="%" animate={animate} />
                   </span>
                   <span className="mb-0.5 text-xs text-ink-2">
@@ -93,7 +118,7 @@ export function GpuPanel() {
                   </span>
                 </div>
                 <Progress
-                  className="mt-3 h-2"
+                  className="mt-3 h-1.5"
                   value={snap.memUsedPct}
                   tone={snap.memUsedPct >= 92 ? "danger" : snap.memUsedPct >= 75 ? "warning" : "accent"}
                 />
@@ -103,29 +128,25 @@ export function GpuPanel() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-secondary)] p-3">
-                  <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-ink-3">
-                    <Zap className="size-3 text-[var(--accent)]" /> {t("panel.gpuUtil")}
-                  </div>
-                  <div className="mt-1.5 text-xl font-semibold text-ink tabular">
-                    <AnimatedNumber value={snap.utilGpuPct} decimals={0} suffix="%" animate={animate} />
-                  </div>
-                  <Progress className="mt-2" value={snap.utilGpuPct} />
-                </div>
-                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-secondary)] p-3">
-                  <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-ink-3">
-                    <Thermometer className="size-3 text-[var(--warning)]" /> {t("panel.temp")}
-                  </div>
-                  <div className="mt-1.5 text-xl font-semibold text-ink tabular">
-                    <AnimatedNumber value={snap.tempC} decimals={0} suffix="°C" animate={animate} />
-                  </div>
-                  <Progress
-                    className="mt-2"
-                    value={Math.min(100, (snap.tempC / 100) * 100)}
-                    tone={snap.tempC >= 85 ? "danger" : snap.tempC >= 75 ? "warning" : "success"}
-                  />
-                </div>
+              <div className="surface-2 grid grid-cols-3 divide-x divide-[var(--divider)] rounded-xl py-3">
+                <StripMetric
+                  icon={<Zap className="size-3 text-[var(--accent)]" />}
+                  label={t("panel.gpuUtil")}
+                >
+                  <AnimatedNumber value={snap.utilGpuPct} decimals={0} suffix="%" animate={animate} />
+                </StripMetric>
+                <StripMetric
+                  icon={<Thermometer className="size-3 text-[var(--warning)]" />}
+                  label={t("panel.temp")}
+                >
+                  <AnimatedNumber value={snap.tempC} decimals={0} suffix="°C" animate={animate} />
+                </StripMetric>
+                <StripMetric
+                  icon={<PlugZap className="size-3 text-[var(--danger)]" />}
+                  label={t("panel.power")}
+                >
+                  <span className={powerText === "N/A" ? "text-ink-3" : undefined}>{powerText}</span>
+                </StripMetric>
               </div>
 
               {gpu.state === "stale" && (
@@ -143,7 +164,7 @@ export function GpuPanel() {
             {/* 右：实时利用率曲线 */}
             <div className="min-w-0">
               <div className="mb-1 flex items-center justify-between">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-3">
+                <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-3">
                   {t("panel.utilRecent")}
                 </span>
                 <span className="text-[11px] text-ink-3 tabular">

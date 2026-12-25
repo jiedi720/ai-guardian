@@ -21,14 +21,15 @@ export default {
         danger: "var(--danger)",
       },
       borderRadius: {
-        xl: "14px",
-        "2xl": "18px",
-        "3xl": "22px",
+        lg: "9px",
+        xl: "12px",
+        "2xl": "16px",
+        "3xl": "20px",
       },
       boxShadow: {
         glass:
-          "0 18px 48px -24px rgba(0, 0, 0, 0.75), inset 0 1px 0 0 rgba(255, 255, 255, 0.06)",
-        lift: "0 24px 60px -28px rgba(0, 0, 0, 0.85), inset 0 1px 0 0 rgba(255, 255, 255, 0.08)",
+          "0 18px 44px -30px rgba(0, 0, 0, 0.68), inset 0 1px 0 0 rgba(255, 255, 255, 0.05)",
+        lift: "0 28px 70px -30px rgba(0, 0, 0, 0.8), inset 0 1px 0 0 rgba(255, 255, 255, 0.05)",
       },
       fontFamily: {
         sans: ['"Segoe UI Variable"', '"Segoe UI"', "Inter", "system-ui", "sans-serif"],

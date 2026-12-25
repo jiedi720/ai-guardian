@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Search,
@@ -36,7 +37,10 @@ const KIND_FILTERS: Array<{ key: ActivityKind | "all"; labelKey: string }> = [
   { key: "error", labelKey: "act.filter.error" },
 ];
 
-/** Activity 页面：完整活动记录（搜索 / 类型筛选 / 分页 / 确认清空） */
+/** 超过该长度的日志默认折叠为单行，点击可展开查看完整内容 */
+const EXPAND_THRESHOLD = 72;
+
+/** Activity 页面：紧凑日志列表（搜索 / 类型筛选 / 长日志展开 / 分页 / 确认清空） */
 export function ActivityPage() {
   const {
     logs,
@@ -56,6 +60,7 @@ export function ActivityPage() {
   } = useActivity();
   const { lang, t } = useDashboard();
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
 
   const rangeStart = filtered.length === 0 ? 0 : (page - 1) * ACTIVITY_PAGE_SIZE + 1;
   const rangeEnd = Math.min(filtered.length, page * ACTIVITY_PAGE_SIZE);
@@ -64,6 +69,16 @@ export function ActivityPage() {
   const handleClear = async () => {
     await clearLogs();
     setConfirmOpen(false);
+  };
+
+  /** 切换单条长日志的展开 / 折叠状态 */
+  const toggleExpanded = (id: number) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   };
 
   return (
@@ -84,16 +99,16 @@ export function ActivityPage() {
         }
       />
 
-      <div className="space-y-4">
+      <div className="space-y-3">
         {/* 搜索与筛选 */}
-        <Card subtle className="flex flex-wrap items-center gap-3 p-3">
-          <div className="relative min-w-[220px] flex-1">
+        <div className="surface-2 flex flex-wrap items-center gap-2.5 rounded-xl p-2.5">
+          <div className="relative min-w-[200px] flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-ink-3" />
             <Input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t("activity.searchPlaceholder")}
-              className="pl-9 pr-8"
+              className="pl-8 pr-8"
             />
             {query && (
               <button
@@ -106,21 +121,21 @@ export function ActivityPage() {
               </button>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface-secondary)] p-1">
+          <div className="surface-3 flex flex-wrap items-center gap-0.5 rounded-[9px] p-0.5">
             {KIND_FILTERS.map((k) => (
               <button
                 key={k.key}
                 type="button"
                 onClick={() => setKindFilter(k.key)}
                 className={cn(
-                  "relative rounded-lg px-2.5 py-1.5 text-[11px] font-semibold tracking-wide transition-colors",
+                  "relative rounded-[7px] px-2.5 py-1.5 text-[11px] font-semibold tracking-wide transition-colors",
                   kindFilter === k.key ? "text-[#0b1020]" : "text-ink-2 hover:text-ink",
                 )}
               >
                 {kindFilter === k.key && (
                   <motion.span
                     layoutId="activity-filter-pill"
-                    className="absolute inset-0 rounded-lg bg-[var(--accent)]"
+                    className="absolute inset-0 rounded-[7px] bg-[var(--accent)]"
                     transition={{ type: "spring", stiffness: 420, damping: 34 }}
                   />
                 )}
@@ -131,56 +146,82 @@ export function ActivityPage() {
           <span className="ml-auto text-[11px] text-ink-3 tabular">
             {t("activity.count", { shown: filtered.length, total: logs.length })}
           </span>
-        </Card>
+        </div>
 
-        {/* 日志列表 */}
+        {/* 紧凑日志列表 */}
         <Card className="overflow-hidden">
           {loading ? (
-            <div className="space-y-3 p-5">
+            <div className="space-y-2.5 p-4">
               {Array.from({ length: 8 }).map((_, i) => (
-                <Skeleton key={i} className="h-8 w-full" />
+                <Skeleton key={i} className="h-6 w-full" />
               ))}
             </div>
           ) : error ? (
             <div className="p-6 text-center text-sm text-[var(--danger)]">{error}</div>
           ) : paged.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2 py-14 text-ink-3">
+            <div className="flex flex-col items-center justify-center gap-2 py-12 text-ink-3">
               <ScrollText className="size-6 opacity-60" />
               <span className="text-xs">
                 {logs.length === 0 ? t("activity.emptyLog") : t("activity.emptyFilter")}
               </span>
             </div>
           ) : (
-            <ul className="divide-y divide-[var(--border)]">
+            <ul className="divide-y divide-[var(--divider)]">
               <AnimatePresence initial={false}>
-                {paged.map((entry) => (
-                  <motion.li
-                    key={entry.id}
-                    layout="position"
-                    initial={{ opacity: 0, y: -6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                    className="flex items-start gap-3 px-5 py-3 hover:bg-[var(--surface-secondary)]"
-                  >
-                    <span className="mt-0.5 w-[64px] shrink-0 font-mono text-[11px] text-ink-3 tabular">
-                      {entry.time}
-                    </span>
-                    <Badge tone={activityTone(entry.kind)} className="mt-0.5 w-[68px] shrink-0 justify-center px-1.5">
-                      {activityLabel(entry.kind, lang)}
-                    </Badge>
-                    <span className="min-w-0 flex-1 break-words text-[13px] leading-relaxed text-ink-2">
-                      {entry.message}
-                    </span>
-                  </motion.li>
-                ))}
+                {paged.map((entry) => {
+                  const long = entry.message.length > EXPAND_THRESHOLD || entry.message.includes("\n");
+                  const isOpen = expanded.has(entry.id);
+                  return (
+                    <motion.li
+                      key={entry.id}
+                      layout="position"
+                      initial={{ opacity: 0, y: -4 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0 }}
+                      transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                      className={cn(
+                        "flex items-start gap-2.5 px-4 py-2 transition-colors hover:bg-[var(--surface-secondary)]",
+                        long && "cursor-pointer",
+                      )}
+                      onClick={long ? () => toggleExpanded(entry.id) : undefined}
+                    >
+                      <span className="mt-[3px] w-[56px] shrink-0 font-mono text-[11px] text-ink-3 tabular">
+                        {entry.time}
+                      </span>
+                      <Badge
+                        tone={activityTone(entry.kind)}
+                        className="mt-[1px] w-[56px] shrink-0 justify-center px-1 py-0.5 text-[10px]"
+                      >
+                        {activityLabel(entry.kind, lang)}
+                      </Badge>
+                      <span
+                        className={cn(
+                          "min-w-0 flex-1 text-[12.5px] leading-relaxed text-ink-2",
+                          !isOpen && "truncate",
+                          isOpen && "whitespace-pre-wrap break-words",
+                        )}
+                        title={long && !isOpen ? entry.message : undefined}
+                      >
+                        {entry.message}
+                      </span>
+                      {long && (
+                        <ChevronDown
+                          className={cn(
+                            "mt-1 size-3.5 shrink-0 text-ink-3 transition-transform",
+                            isOpen && "rotate-180",
+                          )}
+                        />
+                      )}
+                    </motion.li>
+                  );
+                })}
               </AnimatePresence>
             </ul>
           )}
 
           {/* 分页 */}
           {!loading && !error && filtered.length > 0 && (
-            <div className="flex items-center justify-between border-t border-[var(--border)] px-5 py-3">
+            <div className="flex items-center justify-between border-t border-[var(--divider)] px-4 py-2.5">
               <span className="text-[11px] text-ink-3 tabular">
                 {t("activity.showing", { start: rangeStart, end: rangeEnd, total: filtered.length })}
               </span>

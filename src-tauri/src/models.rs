@@ -177,11 +177,29 @@ pub struct Settings {
     /// 界面语言：zh（简体中文，默认）/ en（English）。
     #[serde(default = "default_language")]
     pub language: String,
+    /// 远程控制模式开关（通过 Tailscale 在浏览器中控制本机服务，默认关闭）。
+    #[serde(default)]
+    pub remote_enabled: bool,
+    /// 远程控制网页监听端口（默认 18790，范围 1024-65535）。
+    #[serde(default = "default_remote_port")]
+    pub remote_port: u16,
+    /// 远程控制访问令牌（开启远程控制时若为空 / 非法会自动生成 32 位十六进制令牌）。
+    #[serde(default)]
+    pub remote_token: String,
+    /// ComfyUI 稳定模式：开启后启动 ComfyUI 时追加 `--disable-dynamic-vram`，
+    /// 绕过 Dynamic VRAM 加载 H3 文本编码器时偶发的原生崩溃（默认关闭）。
+    #[serde(default)]
+    pub comfy_stable_mode: bool,
 }
 
 /// 旧版本 settings.json 缺少 language 字段时的默认值。
 fn default_language() -> String {
     "zh".to_string()
+}
+
+/// 旧版本 settings.json 缺少 remote_port 字段时的默认值。
+fn default_remote_port() -> u16 {
+    18790
 }
 
 impl Default for Settings {
@@ -193,13 +211,17 @@ impl Default for Settings {
             theme: "dark".to_string(),
             animations: true,
             language: default_language(),
+            remote_enabled: false,
+            remote_port: default_remote_port(),
+            remote_token: String::new(),
+            comfy_stable_mode: false,
         }
     }
 }
 
 impl Settings {
     /// 校验并规范化设置：间隔夹取到 500..=60000ms，主题仅允许 dark / light / system，
-    /// 语言仅允许 zh / en。
+    /// 语言仅允许 zh / en，远程控制端口仅允许 1024-65535，开启远程控制时确保令牌有效。
     pub fn validate(mut self) -> Result<Self, ApiError> {
         self.gpu_interval_ms = self.gpu_interval_ms.clamp(500, 60_000);
         self.probe_interval_ms = self.probe_interval_ms.clamp(500, 60_000);
@@ -221,8 +243,73 @@ impl Settings {
                 ))
             }
         }
+        if !(1024..=65535).contains(&self.remote_port) {
+            return Err(ApiError::new(
+                "INVALID_SETTINGS",
+                format!(
+                    "Unsupported remote port: {} (expected 1024-65535)",
+                    self.remote_port
+                ),
+            ));
+        }
+        self.remote_token = self.remote_token.trim().to_string();
+        // 开启远程控制时必须拥有合法令牌，缺失或非法时自动生成新令牌
+        if self.remote_enabled && !is_valid_remote_token(&self.remote_token) {
+            self.remote_token = generate_remote_token();
+        }
         Ok(self)
     }
+}
+
+/// 判断远程控制令牌是否合法：长度 16~128，仅允许 ASCII 字母、数字、'-'、'_'。
+pub fn is_valid_remote_token(token: &str) -> bool {
+    (16..=128).contains(&token.len())
+        && token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// 生成 32 位十六进制远程控制访问令牌（优先使用 Windows 系统安全随机源）。
+pub fn generate_remote_token() -> String {
+    #[cfg(windows)]
+    {
+        #[link(name = "bcrypt")]
+        extern "system" {
+            fn BCryptGenRandom(
+                algorithm: *mut std::ffi::c_void,
+                buffer: *mut u8,
+                len: u32,
+                flags: u32,
+            ) -> i32;
+        }
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 2;
+        let mut buf = [0u8; 16];
+        let ok = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        } == 0;
+        if ok {
+            return buf.iter().map(|b| format!("{b:02x}")).collect();
+        }
+    }
+    // 兜底：时间戳 + 进程号混合（系统随机源不可用时才会走到这里）
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let mut x = nanos ^ ((std::process::id() as u64) << 32) ^ 0x9E37_79B9_7F4A_7C15;
+    let mut out = String::new();
+    for _ in 0..4 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        out.push_str(&format!("{x:016x}"));
+    }
+    out
 }
 
 /// 仪表盘首屏快照（前端加载 / 重新聚焦时同步状态用）。
@@ -260,6 +347,84 @@ pub struct ActionResultDto {
 #[serde(rename_all = "camelCase")]
 pub struct RefreshResultDto {
     pub triggered: bool,
+}
+
+// ----------------------------------------------------------------- Qwen 调用记录 DTO
+
+/// 单次 Qwen4（llama-server）请求的调用记录（解析自运行日志的 slot print_timing 行）。
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct QwenCallRecord {
+    /// 估算的调用发生时间（毫秒时间戳，由日志写入时间反推，误差约 1~2 秒）
+    pub at_ms: Option<u64>,
+    /// 提示词（prefill）token 数
+    pub prompt_tokens: u64,
+    /// 提示词处理耗时（毫秒，约等于首 token 延迟）
+    pub prompt_ms: f64,
+    /// 提示词处理速度（token/s）
+    pub prompt_tps: Option<f64>,
+    /// 生成 token 数
+    pub eval_tokens: u64,
+    /// 生成耗时（毫秒）
+    pub eval_ms: f64,
+    /// 生成速度（token/s）
+    pub eval_tps: Option<f64>,
+    /// 总 token 数
+    pub total_tokens: u64,
+    /// 总耗时（毫秒）
+    pub total_ms: f64,
+    /// 本次请求发送给模型的完整提示词（已应用聊天模板；None 表示未记录到）
+    pub prompt: Option<String>,
+    /// 提示词是否因过长被截断（完整内容见日志旁的 prompts 目录）
+    pub prompt_truncated: bool,
+}
+
+/// `get_qwen_call_logs` 返回：日志文件路径、最后写入时间与调用记录（最新在前，最多 200 条）。
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct QwenCallLogsDto {
+    pub log_path: String,
+    pub updated_at_ms: Option<u64>,
+    pub records: Vec<QwenCallRecord>,
+}
+
+// ----------------------------------------------------------------- ComfyUI 生成记录 DTO
+
+/// 单次 ComfyUI 工作流执行记录（来自 ComfyUI `/history` 接口，并缓存到本地 JSON）。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ComfyCallRecord {
+    /// ComfyUI 的 prompt_id
+    pub id: String,
+    /// 执行开始时间（毫秒时间戳；取 execution_start，缺失时取提交时间）
+    pub at_ms: Option<u64>,
+    /// 执行结果：success / error / interrupted / unknown
+    pub status: String,
+    /// 执行耗时（毫秒）
+    pub duration_ms: Option<u64>,
+    /// 输出条目数量（图像 / 视频 / 文本等）
+    pub outputs_count: u64,
+    /// 工作流节点数量
+    pub node_count: u64,
+    /// 工作流节点显示名（节点标题，缺失时为 class_type），按节点顺序排列
+    pub nodes: Vec<String>,
+    /// 从工作流节点中提取的文本提示词（None 表示工作流中没有文本输入）
+    pub prompt: Option<String>,
+    /// 提示词是否因过长被截断
+    pub prompt_truncated: bool,
+    /// 失败原因（节点类型 + 异常信息）
+    pub error: Option<String>,
+}
+
+/// `get_comfy_call_logs` 返回：缓存文件路径、ComfyUI 是否在线与生成记录（最新在前，最多 200 条）。
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ComfyCallLogsDto {
+    pub log_path: String,
+    pub updated_at_ms: Option<u64>,
+    /// ComfyUI 当前是否可访问（未运行时返回上次缓存的记录）
+    pub running: bool,
+    pub records: Vec<ComfyCallRecord>,
 }
 
 // ----------------------------------------------------------------- 服务标识工具

@@ -1,7 +1,9 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   AlertCircle,
+  Check,
   Clock3,
+  Copy,
   Database,
   Gauge,
   Info,
@@ -11,22 +13,26 @@ import {
   Palette,
   RefreshCw,
   Server,
+  ShieldCheck,
   Sparkles,
   Sun,
+  Wifi,
 } from "lucide-react";
 
 import { PageHeader } from "@/components/layout/PageHeader";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { useDashboard } from "@/hooks/useDashboard";
+import { getRemoteStatus } from "@/lib/tauri";
 import {
   cn,
   formatClock,
   gpuStateLabel,
   serviceStateLabel,
 } from "@/lib/utils";
-import type { Language, Settings, ThemeMode } from "@/types";
+import type { Language, RemoteStatusDto, Settings, ThemeMode } from "@/types";
 
 const GPU_INTERVALS = [500, 1000, 2000, 3000, 5000, 10000];
 const PROBE_INTERVALS = [1000, 2000, 5000, 10000, 30000];
@@ -53,20 +59,20 @@ function Row({
   return (
     <div
       className={cn(
-        "border-b border-[var(--border)] py-4 first:pt-1 last:border-0 last:pb-1",
-        stacked ? "space-y-3" : "flex flex-wrap items-center justify-between gap-4",
+        "border-b border-[var(--divider)] py-3.5 first:pt-1 last:border-0 last:pb-1",
+        stacked ? "space-y-2.5" : "flex flex-wrap items-center justify-between gap-4",
       )}
     >
       <div className="flex items-start gap-3">
-        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface-secondary)] text-[var(--accent)]">
+        <span className="flex size-7 shrink-0 items-center justify-center rounded-[8px] bg-[var(--surface-tertiary)] text-[var(--accent)]">
           {icon}
         </span>
         <div>
-          <div className="text-sm font-medium text-ink">{title}</div>
-          <div className="mt-0.5 max-w-md text-xs leading-relaxed text-ink-2">{description}</div>
+          <div className="text-[13.5px] font-medium text-ink">{title}</div>
+          <div className="mt-0.5 max-w-md text-[12px] leading-relaxed text-ink-2">{description}</div>
         </div>
       </div>
-      <div className={cn(stacked && "pl-11")}>{children}</div>
+      <div className={cn(stacked && "pl-10")}>{children}</div>
     </div>
   );
 }
@@ -86,7 +92,7 @@ function PillGroup<T extends string | number>({
   return (
     <div
       className={cn(
-        "inline-flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface-secondary)] p-1",
+        "inline-flex flex-wrap items-center gap-0.5 rounded-[9px] bg-[var(--surface-tertiary)] p-0.5",
         disabled && "opacity-50",
       )}
     >
@@ -97,9 +103,9 @@ function PillGroup<T extends string | number>({
           disabled={disabled || opt.value === value}
           onClick={() => onChange(opt.value)}
           className={cn(
-            "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors",
+            "inline-flex items-center gap-1.5 rounded-[7px] px-2.5 py-1.5 text-[12px] font-medium transition-colors",
             opt.value === value
-              ? "bg-[var(--accent)] text-[#0b1020] font-semibold shadow-[0_8px_20px_-12px_var(--accent)]"
+              ? "bg-[var(--accent)] text-[#0b1020] font-semibold"
               : "text-ink-2 hover:bg-[var(--surface-hover)] hover:text-ink",
           )}
         >
@@ -128,13 +134,75 @@ export function SettingsPage() {
     t,
   } = useDashboard();
 
-  // 提交设置补丁到后端（失败信息由 Provider 记录）
+  // 远程控制服务状态（轮询展示是否运行、访问地址与错误）
+  const [remoteStatus, setRemoteStatus] = useState<RemoteStatusDto | null>(null);
+  const [portDraft, setPortDraft] = useState<string>(String(settings.remotePort));
+  const [portError, setPortError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  /** 读取远程控制服务当前状态（失败时保留上一次结果，不打断设置页操作） */
+  const loadRemoteStatus = async () => {
+    try {
+      setRemoteStatus(await getRemoteStatus());
+    } catch {
+      /* 瞬时错误忽略，下一轮轮询重试 */
+    }
+  };
+
+  useEffect(() => {
+    void loadRemoteStatus();
+    const timer = window.setInterval(() => void loadRemoteStatus(), 2500);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // 后端设置变化时同步端口输入框
+  useEffect(() => {
+    setPortDraft(String(settings.remotePort));
+  }, [settings.remotePort]);
+
+  // 提交设置补丁到后端（失败信息由 Provider 记录），保存后立即刷新远程控制状态
   const apply = async (patch: Partial<Settings>) => {
     try {
       await saveSettings(patch);
+      await loadRemoteStatus();
     } catch {
       /* settingsError 已记录 */
     }
+  };
+
+  /** 校验并应用远程控制端口（1024-65535 整数） */
+  const applyPort = async () => {
+    const n = Number(portDraft);
+    if (!Number.isInteger(n) || n < 1024 || n > 65535) {
+      setPortError(t("settings.remotePortInvalid"));
+      return;
+    }
+    setPortError(null);
+    await apply({ remotePort: n });
+  };
+
+  /** 复制远程控制访问地址（剪贴板 API 不可用时回退到 execCommand） */
+  const copyRemoteUrl = async () => {
+    const url = remoteStatus?.url;
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = url;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+      } catch {
+        /* 复制失败时仍可选择输入框手动复制 */
+      }
+      document.body.removeChild(ta);
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1600);
   };
 
   const themeIcon =
@@ -151,14 +219,14 @@ export function SettingsPage() {
       <PageHeader title={t("settings.title")} description={t("settings.desc")} />
 
       {settingsError && (
-        <div className="mb-4 flex items-start gap-2 rounded-xl border border-[rgba(240,120,120,0.3)] bg-[var(--danger-soft)] px-4 py-3 text-xs text-[var(--danger)]">
+        <div className="mb-3 flex items-start gap-2 rounded-xl bg-[var(--danger-soft)] px-4 py-2.5 text-xs text-[var(--danger)]">
           <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
           <span>{settingsError}</span>
         </div>
       )}
 
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
-        <div className="space-y-5">
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
+        <div className="space-y-4">
           {/* 监控设置 */}
           <Card>
             <CardHeader>
@@ -204,6 +272,32 @@ export function SettingsPage() {
                   options={PROBE_INTERVALS.map((ms) => ({ value: ms, label: intervalLabel(ms) }))}
                   value={settings.probeIntervalMs}
                   onChange={(ms) => void apply({ probeIntervalMs: ms })}
+                />
+              </Row>
+            </CardContent>
+          </Card>
+
+          {/* ComfyUI 启动选项（稳定模式：规避 Dynamic VRAM 加载 H3 文本编码器时的偶发崩溃） */}
+          <Card>
+            <CardHeader>
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <ShieldCheck className="size-4 text-[var(--accent)]" strokeWidth={1.9} />
+                  {t("settings.comfy")}
+                </CardTitle>
+                <CardDescription>{t("settings.comfyDesc")}</CardDescription>
+              </div>
+            </CardHeader>
+            <CardContent className="pt-1">
+              <Row
+                icon={<ShieldCheck className="size-4" />}
+                title={t("settings.comfyStable")}
+                description={t("settings.comfyStableDesc")}
+              >
+                <Switch
+                  checked={settings.comfyStableMode}
+                  onCheckedChange={(v) => void apply({ comfyStableMode: v })}
+                  aria-label={t("settings.comfyStableAria")}
                 />
               </Row>
             </CardContent>
@@ -266,16 +360,136 @@ export function SettingsPage() {
                 title={t("settings.storage")}
                 description={t("settings.storageDesc")}
               >
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface-secondary)] px-2.5 py-1 text-[11px] text-ink-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-tertiary)] px-2.5 py-1 text-[11px] text-ink-2">
                   <Info className="size-3" /> settings.json
                 </span>
               </Row>
             </CardContent>
           </Card>
+
+          {/* 远程控制模式（Tailscale 网页控制台） */}
+          <Card>
+            <CardHeader>
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <Wifi className="size-4 text-[var(--accent)]" strokeWidth={1.9} />
+                  {t("settings.remote")}
+                </CardTitle>
+                <CardDescription>{t("settings.remoteDesc")}</CardDescription>
+              </div>
+            </CardHeader>
+            <CardContent className="pt-1">
+              <Row
+                icon={<Wifi className="size-4" />}
+                title={t("settings.remoteEnable")}
+                description={t("settings.remoteEnableDesc")}
+              >
+                <Switch
+                  checked={settings.remoteEnabled}
+                  onCheckedChange={(v) => void apply({ remoteEnabled: v })}
+                  aria-label={t("settings.remoteEnableAria")}
+                />
+              </Row>
+              <Row
+                icon={<Server className="size-4" />}
+                title={t("settings.remotePort")}
+                description={t("settings.remotePortDesc")}
+              >
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={1024}
+                    max={65535}
+                    value={portDraft}
+                    onChange={(e) => setPortDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void applyPort();
+                    }}
+                    aria-label={t("settings.remotePort")}
+                    className="h-8 w-[92px] rounded-[8px] border border-[var(--border-subtle)] bg-[var(--surface-tertiary)] px-2.5 text-[12.5px] text-ink outline-none tabular focus:border-[var(--accent)]"
+                  />
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={Number(portDraft) === settings.remotePort}
+                    onClick={() => void applyPort()}
+                  >
+                    {t("settings.remoteApply")}
+                  </Button>
+                </div>
+              </Row>
+              {portError && (
+                <p className="pb-2 pl-10 text-[11.5px] text-[var(--danger)]">{portError}</p>
+              )}
+
+              {settings.remoteEnabled ? (
+                <div className="mt-3 rounded-xl bg-[var(--surface-tertiary)] p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-ink-3">
+                      {t("settings.remoteStatus")}
+                    </span>
+                    {remoteStatus?.running ? (
+                      <Badge tone="success">
+                        <span className="status-dot" style={{ color: "currentColor" }} />
+                        {t("settings.remoteRunning")} · :{remoteStatus.port}
+                      </Badge>
+                    ) : remoteStatus?.error ? (
+                      <Badge tone="danger">{t("settings.remoteFailed")}</Badge>
+                    ) : (
+                      <Badge tone="muted">{t("settings.remoteStopped")}</Badge>
+                    )}
+                  </div>
+                  <div className="mt-3 space-y-2.5 text-[12px]">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-ink-3">{t("settings.remoteTailscaleIp")}</span>
+                      <span className="font-mono text-ink tabular">
+                        {remoteStatus?.tailscaleIp ?? t("settings.remoteNotDetected")}
+                      </span>
+                    </div>
+                    {remoteStatus?.url && (
+                      <div>
+                        <div className="mb-1 text-ink-3">{t("settings.remoteUrl")}</div>
+                        <div className="flex items-center gap-2">
+                          <input
+                            readOnly
+                            value={remoteStatus.url}
+                            onFocus={(e) => e.currentTarget.select()}
+                            className="h-8 min-w-0 flex-1 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--surface-secondary)] px-2.5 font-mono text-[11.5px] text-ink outline-none"
+                          />
+                          <Button variant="secondary" size="sm" onClick={() => void copyRemoteUrl()}>
+                            {copied ? (
+                              <Check className="size-3.5 text-[var(--success)]" />
+                            ) : (
+                              <Copy className="size-3.5" />
+                            )}
+                            {copied ? t("settings.remoteCopied") : t("settings.remoteCopy")}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                    {remoteStatus?.error && (
+                      <p className="break-words text-[var(--danger)]">
+                        {t("settings.remoteError", { error: remoteStatus.error })}
+                      </p>
+                    )}
+                    <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-ink-3">
+                      <Info className="mt-0.5 size-3 shrink-0" />
+                      {t("settings.remoteHint")}
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <p className="mt-2 flex items-start gap-1.5 pl-10 text-[11.5px] leading-relaxed text-ink-3">
+                  <Info className="mt-0.5 size-3 shrink-0" />
+                  {t("settings.remoteDisabledHint")}
+                </p>
+              )}
+            </CardContent>
+          </Card>
         </div>
 
         {/* 关于与后端状态 */}
-        <div className="space-y-5">
+        <div className="space-y-4">
           <Card>
             <CardHeader>
               <div>
@@ -301,7 +515,7 @@ export function SettingsPage() {
               />
               <InfoRow label={t("about.backendTime")} value={monitor?.backendTime ?? "—"} />
               <InfoRow label={t("about.lastSync")} value={lastSyncedAt ? formatClock(lastSyncedAt) : "—"} />
-              <div className="my-3 h-px bg-[var(--border)]" />
+              <div className="my-2.5 h-px bg-[var(--divider)]" />
               <InfoRow
                 label={t("about.gpuTask")}
                 value={gpuStateLabel(gpu.state, lang)}

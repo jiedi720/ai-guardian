@@ -5,18 +5,24 @@
 //!   - 两个服务都吃 ~22-24 GB 显存，**同一时刻只能跑一个**，启动前会做互斥检查。
 //!   - Qwen4 的 `run-qwen4.bat` 末尾有 `pause`，不能直接用 ShellExecute 调 bat，
 //!     而要直接调 `llama-server.exe` 并自行拼参数（参数已在日志中全部验证过）。
-//!   - ComfyUI 走 venv python 启动，停服按 8188 端口 LISTENING 的 PID 杀。
+//!   - ComfyUI 的启动流程与 `C:\AI\ComfyUI\launchers\启动 MiniMax H3 (Sage加速).bat`
+//!     保持一致：关闭 Kryptex 挖矿进程 → 清理并拉起 h3_auto_free / h3_open_when_ready
+//!     辅助脚本 → venv python 启动 main.py（开启 SageAttention）→ 输出写入日志文件；
+//!     停服按 8188 端口 LISTENING 的 PID 杀。
 
 use anyhow::{anyhow, Context, Result};
 use std::ffi::OsStr;
 use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+use crate::models::{ComfyCallLogsDto, ComfyCallRecord, QwenCallLogsDto, QwenCallRecord};
 
 /// Windows 下以隐藏控制台方式创建子进程命令：桌面 GUI 调用 netstat / taskkill /
 /// llama-server / python 等控制台程序时使用 CREATE_NO_WINDOW，避免弹出黑色控制台窗口。
-fn hidden_command(program: impl AsRef<OsStr>) -> Command {
+pub(crate) fn hidden_command(program: impl AsRef<OsStr>) -> Command {
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
@@ -25,6 +31,56 @@ fn hidden_command(program: impl AsRef<OsStr>) -> Command {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+/// 将字符串转为以 0 结尾的 UTF-16 宽字符序列（Win32 API 需要）。
+#[cfg(windows)]
+fn wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// 调用 Windows ShellExecuteW 以系统默认浏览器打开网址：
+/// 等价于在「运行」中打开链接，不启动额外控制台进程，也不会弹出黑窗口。
+#[cfg(windows)]
+fn open_url_in_browser(url: &str) -> Result<()> {
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut std::ffi::c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show_cmd: i32,
+        ) -> *mut std::ffi::c_void;
+    }
+    const SW_SHOWNORMAL: i32 = 1;
+    let op = wide_null("open");
+    let file = wide_null(url);
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // ShellExecuteW 返回值大于 32 表示成功
+    if (result as isize) <= 32 {
+        anyhow::bail!(
+            "打开默认浏览器失败（ShellExecuteW 返回 {}）",
+            result as isize
+        );
+    }
+    Ok(())
+}
+
+/// 非 Windows 平台的占位实现：本应用仅面向 Windows。
+#[cfg(not(windows))]
+fn open_url_in_browser(_url: &str) -> Result<()> {
+    anyhow::bail!("仅支持在 Windows 上打开默认浏览器")
 }
 
 /// 服务标识。
@@ -70,9 +126,22 @@ pub struct ServiceManager {
     qwen4_exe: String,
     qwen4_model: String,
     qwen4_api_key_file: String,
+    /// Qwen4 运行日志（含每个 HTTP 请求的调用记录）。
+    qwen4_log: String,
+    /// Qwen4 提示词目录（llama-server `--log-prompts-dir` 输出，每次请求一个文件）。
+    qwen4_prompts_dir: String,
     /// ComfyUI 启动参数。
     comfy_python: String,
+    comfy_pythonw: String,
+    comfy_base: String,
     comfy_cwd: String,
+    comfy_autofree_script: String,
+    comfy_open_script: String,
+    comfy_log: String,
+    /// ComfyUI 生成记录缓存文件（从 /history 同步，保留最近 200 条）。
+    comfy_calls_file: String,
+    /// ComfyUI 稳定模式开关：开启后启动参数追加 `--disable-dynamic-vram`。
+    comfy_stable_mode: AtomicBool,
 }
 
 impl Default for ServiceManager {
@@ -90,13 +159,49 @@ impl ServiceManager {
                 r"C:\AI\Models\Qwen4-35B-A3B\Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf"
                     .into(),
             qwen4_api_key_file: r"C:\AI\llama.cpp\api-key.txt".into(),
+            qwen4_log: r"C:\AI\llama.cpp\logs\ai-guardian-qwen4.log".into(),
+            qwen4_prompts_dir: r"C:\AI\llama.cpp\logs\ai-guardian-qwen4-prompts".into(),
             comfy_python: r"C:\AI\ComfyUI\venv\Scripts\python.exe".into(),
+            comfy_pythonw: r"C:\AI\ComfyUI\venv\Scripts\pythonw.exe".into(),
+            comfy_base: r"C:\AI\ComfyUI".into(),
             comfy_cwd: r"C:\AI\ComfyUI\ComfyUI".into(),
+            comfy_autofree_script: r"C:\AI\ComfyUI\scripts\h3_auto_free.py".into(),
+            comfy_open_script: r"C:\AI\ComfyUI\scripts\h3_open_when_ready.py".into(),
+            comfy_log: r"C:\AI\ComfyUI\logs\ai-guardian-comfyui.log".into(),
+            comfy_calls_file: r"C:\AI\ComfyUI\logs\ai-guardian-comfyui-calls.json".into(),
+            comfy_stable_mode: AtomicBool::new(false),
         }
     }
 
     pub fn get(&self, sid: ServiceId) -> ServiceId {
         sid
+    }
+
+    /// 设置 ComfyUI 稳定模式：开启后启动 ComfyUI 时追加 `--disable-dynamic-vram`，
+    /// 走传统模型加载路径，避开 comfy-aimdo Dynamic VRAM 加载 H3 文本编码器时的偶发原生崩溃。
+    pub fn set_comfy_stable_mode(&self, enabled: bool) {
+        self.comfy_stable_mode.store(enabled, Ordering::SeqCst);
+    }
+
+    /// 当前是否开启 ComfyUI 稳定模式。
+    pub fn comfy_stable_mode(&self) -> bool {
+        self.comfy_stable_mode.load(Ordering::SeqCst)
+    }
+
+    /// 生成 ComfyUI 启动参数（不含 `main.py`）：默认开启 SageAttention，
+    /// 稳定模式开启时追加 `--disable-dynamic-vram`。
+    pub fn comfy_launch_args(&self) -> Vec<String> {
+        let mut args = vec![
+            "--listen".to_string(),
+            "127.0.0.1".to_string(),
+            "--port".to_string(),
+            "8188".to_string(),
+            "--use-sage-attention".to_string(),
+        ];
+        if self.comfy_stable_mode() {
+            args.push("--disable-dynamic-vram".to_string());
+        }
+        args
     }
 
     // ------------------------------------------------------------------ 状态探测
@@ -168,6 +273,23 @@ impl ServiceManager {
         if !Path::new(&self.qwen4_model).exists() {
             anyhow::bail!("找不到模型文件: {}", self.qwen4_model);
         }
+        // 准备日志文件（每次启动清空重写）：llama-server 的 stdout/stderr 会记录
+        // 每个 HTTP 请求（/v1/chat/completions 等）的状态与耗时，便于排查调用记录。
+        if let Some(dir) = Path::new(&self.qwen4_log).parent() {
+            std::fs::create_dir_all(dir)
+                .with_context(|| format!("创建 Qwen4 日志目录失败: {}", dir.display()))?;
+        }
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&self.qwen4_log)
+            .with_context(|| format!("打开 Qwen4 日志文件失败: {}", self.qwen4_log))?;
+        let log_err = log.try_clone().context("复制 Qwen4 日志句柄失败")?;
+        // 清空上一次运行的提示词目录，避免旧提示词与本次日志中的调用记录错配
+        let _ = std::fs::remove_dir_all(&self.qwen4_prompts_dir);
+        std::fs::create_dir_all(&self.qwen4_prompts_dir)
+            .with_context(|| format!("创建 Qwen4 提示词目录失败: {}", self.qwen4_prompts_dir))?;
         let child = hidden_command(&self.qwen4_exe)
             .current_dir(r"C:\AI\llama.cpp")
             .arg("-m")
@@ -200,8 +322,12 @@ impl ServiceManager {
             .arg("--lazy-mode")
             .arg("on")
             .arg("--no-warmup")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            // 将每次请求的完整提示词写入独立文件，供「调用记录」页面展示
+            .arg("--log-prompts-dir")
+            .arg(&self.qwen4_prompts_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log))
+            .stderr(Stdio::from(log_err))
             .spawn()
             .context("启动 llama-server.exe 失败")?;
 
@@ -210,28 +336,106 @@ impl ServiceManager {
         Ok(format!("已启动，PID = {}", child.id()))
     }
 
-    /// 用 venv python 拉起 ComfyUI（后台分离进程）。
+    /// 拉起 ComfyUI（与 `launchers\启动 MiniMax H3 (Sage加速).bat` 流程一致）：
+    /// 关闭 Kryptex 挖矿进程 → 清理并启动 h3_auto_free / h3_open_when_ready 辅助脚本 →
+    /// venv python 运行 `main.py --listen 127.0.0.1 --port 8188 --use-sage-attention`
+    /// （稳定模式下追加 `--disable-dynamic-vram`），
+    /// 标准输出与错误输出写入 `C:\AI\ComfyUI\logs\ai-guardian-comfyui.log`。
     fn start_comfyui(&self) -> Result<String> {
         if !Path::new(&self.comfy_python).exists() {
             anyhow::bail!("找不到 venv python: {}", self.comfy_python);
         }
-        let child = hidden_command(&self.comfy_python)
-            .current_dir(&self.comfy_cwd)
-            .arg("main.py")
-            .arg("--listen")
-            .arg("127.0.0.1")
-            .arg("--port")
-            .arg("8188")
-            .arg("--enable-cors-header")
-            .arg("http://127.0.0.1:8188")
+
+        // 1. 关闭可能抢占 GPU 的 Kryptex 挖矿进程（不存在时 taskkill 返回非 0，忽略即可）
+        let _ = hidden_command("taskkill")
+            .args(["/F", "/IM", "kryptex*.exe"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
+            .status();
+
+        // 2. 清理残留的辅助进程并重新拉起（显存自动释放 watcher + 就绪后打开浏览器）
+        self.restart_comfy_helpers();
+
+        // 3. 准备日志文件（每次启动清空重写，避免无限增长）
+        if let Some(dir) = Path::new(&self.comfy_log).parent() {
+            std::fs::create_dir_all(dir)
+                .with_context(|| format!("创建 ComfyUI 日志目录失败: {}", dir.display()))?;
+        }
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&self.comfy_log)
+            .with_context(|| format!("打开 ComfyUI 日志文件失败: {}", self.comfy_log))?;
+        let log_err = log.try_clone().context("复制 ComfyUI 日志句柄失败")?;
+        // 清空上一次运行的生成记录缓存（ComfyUI 每次重启 /history 也会清空）
+        let _ = std::fs::remove_file(&self.comfy_calls_file);
+
+        // 4. 启动 ComfyUI 主进程（默认开启 SageAttention，参数与 Sage 加速启动器一致；
+        //    稳定模式下额外追加 --disable-dynamic-vram）
+        let stable = self.comfy_stable_mode();
+        let child = hidden_command(&self.comfy_python)
+            .current_dir(&self.comfy_cwd)
+            .env("PYTHONUNBUFFERED", "1")
+            .arg("main.py")
+            .args(self.comfy_launch_args())
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log))
+            .stderr(Stdio::from(log_err))
             .spawn()
             .context("启动 ComfyUI 失败")?;
 
         // ComfyUI 首次加载模型较慢，端口就绪给 90s
         wait_port(8188, Duration::from_secs(90))?;
-        Ok(format!("已启动，PID = {}", child.id()))
+        if stable {
+            Ok(format!(
+                "已启动（稳定模式：已禁用 Dynamic VRAM），PID = {}",
+                child.id()
+            ))
+        } else {
+            Ok(format!("已启动，PID = {}", child.id()))
+        }
+    }
+
+    /// 重启 ComfyUI 辅助脚本（与 launchers 批处理一致）：
+    /// 先结束残留的 h3_auto_free.py / h3_open_when_ready.py 进程，再以隐藏窗口方式拉起。
+    fn restart_comfy_helpers(&self) {
+        // 结束旧的 watcher / opener（python.exe 或 pythonw.exe）
+        let ps = "Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'python.exe' -or $_.Name -eq 'pythonw.exe') -and ($_.CommandLine -like '*h3_auto_free.py*' -or $_.CommandLine -like '*h3_open_when_ready.py*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }";
+        let _ = hidden_command("powershell")
+            .args(["-NoProfile", "-Command", ps])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+
+        // h3_open_when_ready.py：等待端口就绪后打开默认浏览器访问 ComfyUI 页面
+        if Path::new(&self.comfy_open_script).exists() {
+            let _ = hidden_command(&self.comfy_python)
+                .current_dir(&self.comfy_base)
+                .arg(&self.comfy_open_script)
+                .arg("120")
+                .arg("8188")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+
+        // h3_auto_free.py：每次任务完成后调用 /free 释放模型显存（防止二次文本编码卡死）
+        let watcher = if Path::new(&self.comfy_pythonw).exists() {
+            &self.comfy_pythonw
+        } else {
+            &self.comfy_python
+        };
+        if Path::new(&self.comfy_autofree_script).exists() {
+            let _ = hidden_command(watcher)
+                .current_dir(&self.comfy_base)
+                .arg(&self.comfy_autofree_script)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
     }
 
     // ------------------------------------------------------------------ 停止
@@ -256,6 +460,111 @@ impl ServiceManager {
         let _ = self.stop(sid)?;
         std::thread::sleep(Duration::from_secs(2));
         self.start(sid)
+    }
+
+    // ------------------------------------------------------------------ 日志
+
+    /// 指定服务的运行日志文件路径。
+    pub fn log_path(&self, sid: ServiceId) -> &str {
+        match sid {
+            ServiceId::Qwen4 => &self.qwen4_log,
+            ServiceId::ComfyUI => &self.comfy_log,
+        }
+    }
+
+    /// 读取并解析 Qwen4 运行日志中的调用记录（最新在前，最多 200 条），
+    /// 并按时间窗口把提示词目录中的文件配对到每条记录。
+    pub fn qwen_call_logs(&self) -> QwenCallLogsDto {
+        let path = &self.qwen4_log;
+        let mtime_ms = std::fs::metadata(path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64);
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let records = match mtime_ms {
+            Some(anchor) => {
+                let prompts = read_prompt_files(&self.qwen4_prompts_dir);
+                build_qwen_call_records(&text, anchor, &prompts)
+            }
+            None => Vec::new(),
+        };
+        QwenCallLogsDto {
+            log_path: path.clone(),
+            updated_at_ms: mtime_ms,
+            records,
+        }
+    }
+
+    /// 读取 ComfyUI 生成记录：ComfyUI 在线时从 `/history` 拉取最新执行记录，
+    /// 与本地缓存文件合并（按 prompt_id 去重、按时间倒序、最多 200 条）并写回缓存；
+    /// ComfyUI 未运行时直接返回缓存中的记录。
+    pub fn comfy_call_logs(&self) -> ComfyCallLogsDto {
+        let cached = load_comfy_calls(&self.comfy_calls_file);
+        let fetched = http_get_text("http://127.0.0.1:8188/history?max_items=200", 2500)
+            .map(|body| parse_comfy_history(&body));
+        let running = fetched.is_some();
+        let records = match fetched {
+            Some(fresh) => {
+                // 新记录在前，追加缓存中未出现的旧记录，去重后截断到 200 条
+                let fresh_ids: std::collections::HashSet<String> =
+                    fresh.iter().map(|r| r.id.clone()).collect();
+                let cached_ids: std::collections::HashSet<String> =
+                    cached.iter().map(|r| r.id.clone()).collect();
+                let has_new = fresh_ids.iter().any(|id| !cached_ids.contains(id));
+                let cached_len = cached.len();
+                let mut merged = fresh;
+                merged.extend(cached.into_iter().filter(|r| !fresh_ids.contains(&r.id)));
+                merged.sort_by(|a, b| b.at_ms.cmp(&a.at_ms));
+                merged.truncate(200);
+                // 仅在有变化时写盘（出现新记录或缓存条数变化）
+                if has_new || cached_len != merged.len() {
+                    save_comfy_calls(&self.comfy_calls_file, &merged);
+                }
+                merged
+            }
+            None => cached,
+        };
+        let updated_at_ms = std::fs::metadata(&self.comfy_calls_file)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64);
+        ComfyCallLogsDto {
+            log_path: self.comfy_calls_file.clone(),
+            updated_at_ms,
+            running,
+            records,
+        }
+    }
+
+    /// 在资源管理器中定位并选中指定服务的日志文件；文件尚未生成时打开其所在目录。
+    pub fn open_log(&self, sid: ServiceId) -> Result<String> {
+        let path = self.log_path(sid);
+        if Path::new(path).exists() {
+            hidden_command("explorer")
+                .arg(format!("/select,{path}"))
+                .spawn()
+                .context("打开资源管理器失败")?;
+        } else if let Some(dir) = Path::new(path).parent() {
+            let _ = std::fs::create_dir_all(dir);
+            hidden_command("explorer")
+                .arg(dir)
+                .spawn()
+                .context("打开资源管理器失败")?;
+        }
+        Ok(path.to_string())
+    }
+
+    /// 在系统默认浏览器中打开 ComfyUI 网页（http://127.0.0.1:8188）。
+    /// ComfyUI 未运行（8188 未监听）时返回错误，避免打开一个无法访问的页面。
+    pub fn open_comfyui_page(&self) -> Result<String> {
+        const URL: &str = "http://127.0.0.1:8188";
+        if !is_port_listening(8188) {
+            anyhow::bail!("ComfyUI 未运行，请先启动服务");
+        }
+        open_url_in_browser(URL)?;
+        Ok(URL.to_string())
     }
 }
 
@@ -341,4 +650,454 @@ fn kill_tree(pid: u32) -> Result<()> {
         anyhow::bail!("taskkill 退出码非 0: {status}");
     }
     Ok(())
+}
+
+/// 解析 llama-server 日志行首的时间前缀（格式 `分.秒.毫秒.微秒`，如 `0.31.843.409`），
+/// 返回自进程启动以来的秒数。
+fn parse_log_elapsed(line: &str) -> Option<f64> {
+    let token = line.split_whitespace().next()?;
+    let parts: Vec<&str> = token.split('.').collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    let minutes: f64 = parts[0].parse().ok()?;
+    let seconds: f64 = parts[1].parse().ok()?;
+    let millis: f64 = parts[2].parse().ok()?;
+    Some(minutes * 60.0 + seconds + millis / 1000.0)
+}
+
+/// 解析 `... = 530.12 ms / 27 tokens (19.63 ms per token, 50.93 tokens per second)` 这类指标段，
+/// 返回 (毫秒, token 数, 每秒 token 数)。无速度信息时第三项为 None。
+fn parse_timing_segment(seg: &str) -> Option<(f64, u64, Option<f64>)> {
+    let after_eq = seg.split('=').nth(1)?.trim();
+    let ms_idx = after_eq.find(" ms")?;
+    let ms: f64 = after_eq[..ms_idx].trim().parse().ok()?;
+    // token 数位于 " ms /" 与 " tokens" 之间
+    let rest = after_eq[ms_idx..].trim_start_matches(" ms").trim_start();
+    let rest = rest.strip_prefix('/')?.trim_start();
+    let tok_idx = rest.find(" tokens")?;
+    let tokens: u64 = rest[..tok_idx].trim().parse().ok()?;
+    // 速度位于 "tokens per second" 之前最近的数字
+    let tps = rest.find("tokens per second").and_then(|i| {
+        rest[..i]
+            .split_whitespace()
+            .last()
+            .and_then(|n| n.parse::<f64>().ok())
+    });
+    Some((ms, tokens, tps))
+}
+
+/// 解析出的单次调用（`elapsed` 为日志时间前缀换算出的自进程启动秒数，用于与提示词文件配对）。
+struct ParsedCall {
+    elapsed: f64,
+    record: QwenCallRecord,
+}
+
+/// 提示词在调用记录中保留的最大字符数（超出截断；完整内容仍在提示词目录中）。
+const PROMPT_MAX_CHARS: usize = 1200;
+
+/// 读取 llama-server 提示词目录：文件名为 12 位补零的「启动以来毫秒数」，内容为完整提示词文本。
+/// 返回按毫秒升序排列的 (毫秒, 文本) 列表；目录不存在或文件读取失败时跳过。
+fn read_prompt_files(dir: &str) -> Vec<(u64, String)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("txt") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Ok(ms) = stem.parse::<u64>() else {
+            continue;
+        };
+        if let Ok(bytes) = std::fs::read(&path) {
+            out.push((ms, String::from_utf8_lossy(&bytes).into_owned()));
+        }
+    }
+    out.sort_by_key(|(ms, _)| *ms);
+    out
+}
+
+/// 解析日志中的 `slot print_timing` 三行，聚合为按时间升序的调用列表。
+fn parse_calls(text: &str) -> Vec<ParsedCall> {
+    struct Pending {
+        elapsed: f64,
+        prompt_tokens: u64,
+        prompt_ms: f64,
+        prompt_tps: Option<f64>,
+        eval_tokens: u64,
+        eval_ms: f64,
+        eval_tps: Option<f64>,
+    }
+    let mut pending: Option<Pending> = None;
+    let mut items: Vec<ParsedCall> = Vec::new();
+
+    for line in text.lines() {
+        let Some(pos) = line.find("slot print_timing:") else {
+            continue;
+        };
+        let Some(elapsed) = parse_log_elapsed(line) else {
+            continue;
+        };
+        let tail = &line[pos + "slot print_timing:".len()..];
+        let seg = tail.rsplit('|').next().unwrap_or("").trim();
+        if seg.starts_with("prompt eval time") {
+            if let Some((ms, tokens, tps)) = parse_timing_segment(seg) {
+                pending = Some(Pending {
+                    elapsed,
+                    prompt_tokens: tokens,
+                    prompt_ms: ms,
+                    prompt_tps: tps,
+                    eval_tokens: 0,
+                    eval_ms: 0.0,
+                    eval_tps: None,
+                });
+            }
+        } else if seg.starts_with("eval time") {
+            if let (Some(p), Some((ms, tokens, tps))) =
+                (pending.as_mut(), parse_timing_segment(seg))
+            {
+                p.eval_tokens = tokens;
+                p.eval_ms = ms;
+                p.eval_tps = tps;
+            }
+        } else if seg.starts_with("total time") {
+            if let (Some(p), Some((ms, tokens, _))) = (pending.take(), parse_timing_segment(seg)) {
+                items.push(ParsedCall {
+                    elapsed: p.elapsed,
+                    record: QwenCallRecord {
+                        at_ms: None,
+                        prompt_tokens: p.prompt_tokens,
+                        prompt_ms: p.prompt_ms,
+                        prompt_tps: p.prompt_tps,
+                        eval_tokens: p.eval_tokens,
+                        eval_ms: p.eval_ms,
+                        eval_tps: p.eval_tps,
+                        total_tokens: tokens,
+                        total_ms: ms,
+                        prompt: None,
+                        prompt_truncated: false,
+                    },
+                });
+            }
+        }
+    }
+    items
+}
+
+/// 把解析出的调用整理为对外记录：反推墙上时间、按耗时窗口配对提示词文件、
+/// 截断超长提示词，并返回最新在前的最多 200 条。
+fn finalize_calls(
+    mut calls: Vec<ParsedCall>,
+    anchor_ms: u64,
+    prompts: &[(u64, String)],
+) -> Vec<QwenCallRecord> {
+    // 用最后一条记录相对锚点（日志文件写入时间）反推每条记录的墙上时间
+    let last_elapsed = calls.last().map(|c| c.elapsed).unwrap_or(0.0);
+    for c in calls.iter_mut() {
+        let back_ms = ((last_elapsed - c.elapsed).max(0.0) * 1000.0).round() as u64;
+        c.record.at_ms = Some(anchor_ms.saturating_sub(back_ms));
+    }
+
+    // 提示词文件在任务启动时写入，其文件名毫秒数落在
+    // [任务结束 - 总耗时 - 容差, 任务结束 + 容差] 窗口内，取窗口中最晚的未使用文件
+    let mut sorted: Vec<&(u64, String)> = prompts.iter().collect();
+    sorted.sort_by_key(|(ms, _)| *ms);
+    let mut used = vec![false; sorted.len()];
+    for c in calls.iter_mut() {
+        let end_ms = (c.elapsed * 1000.0).round() as u64;
+        let total_ms = c.record.total_ms.max(0.0).round() as u64;
+        let start_ms = end_ms.saturating_sub(total_ms + 300);
+        let mut best: Option<usize> = None;
+        for (i, (ms, _)) in sorted.iter().enumerate() {
+            if used[i] {
+                continue;
+            }
+            if *ms + 100 < start_ms {
+                continue;
+            }
+            if *ms > end_ms + 100 {
+                break;
+            }
+            best = Some(i);
+        }
+        if let Some(i) = best {
+            used[i] = true;
+            let text = &sorted[i].1;
+            let truncated = text.chars().count() > PROMPT_MAX_CHARS;
+            let kept: String = if truncated {
+                text.chars().take(PROMPT_MAX_CHARS).collect()
+            } else {
+                text.clone()
+            };
+            c.record.prompt = Some(kept);
+            c.record.prompt_truncated = truncated;
+        }
+    }
+
+    calls
+        .into_iter()
+        .rev()
+        .take(200)
+        .map(|c| c.record)
+        .collect()
+}
+
+/// 解析 Qwen4 运行日志中的调用记录：每个请求对应 `slot print_timing` 的
+/// prompt eval / eval / total 三行，聚合为一条记录（不含提示词内容）。
+/// `anchor_ms` 为日志文件最后写入时间，用于反推每条记录的大致发生时间；返回最新在前。
+pub fn parse_qwen_call_records(text: &str, anchor_ms: u64) -> Vec<QwenCallRecord> {
+    finalize_calls(parse_calls(text), anchor_ms, &[])
+}
+
+/// 解析调用记录并按耗时窗口配对提示词文件，返回最新在前（最多 200 条）的完整记录。
+pub fn build_qwen_call_records(
+    text: &str,
+    anchor_ms: u64,
+    prompts: &[(u64, String)],
+) -> Vec<QwenCallRecord> {
+    finalize_calls(parse_calls(text), anchor_ms, prompts)
+}
+
+// ---------------------------------------------------------------------- ComfyUI 生成记录
+
+/// 发送一次阻塞 GET 请求，2xx 时返回响应文本，否则返回 None（连接失败 / 超时 / 非 2xx）。
+fn http_get_text(url: &str, timeout_ms: u64) -> Option<String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_millis(timeout_ms))
+        .build()
+        .ok()?;
+    let resp = client.get(url).send().ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    resp.text().ok()
+}
+
+/// 读取本地缓存的 ComfyUI 生成记录（文件不存在或格式非法时返回空列表）。
+fn load_comfy_calls(path: &str) -> Vec<ComfyCallRecord> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<ComfyCallRecord>>(&text).unwrap_or_default()
+}
+
+/// 把 ComfyUI 生成记录写入本地缓存文件（自动创建目录；失败时忽略）。
+fn save_comfy_calls(path: &str, records: &[ComfyCallRecord]) {
+    if let Some(dir) = Path::new(path).parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(records) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+/// 按字符数截断文本，超出部分以省略号结尾。
+fn truncate_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        let mut out: String = text.chars().take(max).collect();
+        out.push('…');
+        out
+    }
+}
+
+/// 解析 ComfyUI `/history` 返回的 JSON：每个 prompt 对应一次工作流执行，
+/// 提取状态、开始时间、耗时、输出数量、节点列表、文本提示词与错误信息；返回最新在前。
+pub fn parse_comfy_history(json: &str) -> Vec<ComfyCallRecord> {
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    let Some(map) = root.as_object() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (prompt_id, item) in map {
+        let mut at_ms: Option<u64> = None;
+        let mut end_ms: Option<u64> = None;
+        let mut status = "unknown".to_string();
+        let mut error: Option<String> = None;
+
+        // 状态消息：execution_start / execution_success / execution_error / execution_interrupted
+        if let Some(messages) = item
+            .get("status")
+            .and_then(|s| s.get("messages"))
+            .and_then(|m| m.as_array())
+        {
+            for msg in messages {
+                let Some(pair) = msg.as_array() else { continue };
+                let Some(event) = pair.first().and_then(|e| e.as_str()) else {
+                    continue;
+                };
+                let Some(data) = pair.get(1) else { continue };
+                let ts = data.get("timestamp").and_then(|t| t.as_u64());
+                match event {
+                    "execution_start" => at_ms = ts.or(at_ms),
+                    "execution_success" => {
+                        end_ms = ts.or(end_ms);
+                        status = "success".into();
+                    }
+                    "execution_interrupted" => {
+                        end_ms = ts.or(end_ms);
+                        status = "interrupted".into();
+                    }
+                    "execution_error" => {
+                        end_ms = ts.or(end_ms);
+                        status = "error".into();
+                        let node_type = data
+                            .get("node_type")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("unknown");
+                        let msg = data
+                            .get("exception_message")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        let text = if msg.is_empty() {
+                            node_type.to_string()
+                        } else {
+                            format!("{node_type}: {msg}")
+                        };
+                        error = Some(truncate_chars(&text, 300));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // 消息里没有终态时回退到 status_str
+        if status == "unknown" {
+            if let Some(s) = item
+                .get("status")
+                .and_then(|s| s.get("status_str"))
+                .and_then(|s| s.as_str())
+            {
+                status = match s {
+                    "success" => "success",
+                    "error" => "error",
+                    _ => "unknown",
+                }
+                .to_string();
+            }
+        }
+
+        // prompt 元组：[number, prompt_id, graph, extra_data, outputs_to_execute]
+        let tuple = item.get("prompt").and_then(|p| p.as_array());
+        let create_time = tuple
+            .and_then(|t| t.get(3))
+            .and_then(|extra| extra.get("create_time"))
+            .and_then(|c| c.as_u64());
+        let graph = tuple.and_then(|t| t.get(2)).and_then(|g| g.as_object());
+
+        // 节点列表与文本提示词：按节点编号排序（数字优先）
+        let mut nodes: Vec<String> = Vec::new();
+        let mut segments: Vec<String> = Vec::new();
+        let mut node_count: u64 = 0;
+        if let Some(graph) = graph {
+            let mut entries: Vec<(&String, &serde_json::Value)> = graph.iter().collect();
+            entries.sort_by(
+                |a, b| match (a.0.parse::<u64>().ok(), b.0.parse::<u64>().ok()) {
+                    (Some(x), Some(y)) => x.cmp(&y),
+                    _ => a.0.cmp(b.0),
+                },
+            );
+            node_count = entries.len() as u64;
+            for (_id, node) in entries {
+                let class_type = node
+                    .get("class_type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Unknown");
+                let title = node
+                    .get("_meta")
+                    .and_then(|m| m.get("title"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty());
+                let display = match title {
+                    Some(t) if t != class_type => format!("{t} ({class_type})"),
+                    _ => class_type.to_string(),
+                };
+                if nodes.len() < 60 {
+                    nodes.push(display.clone());
+                }
+                // 提取常见文本输入（text / prompt / positive / negative / caption / string / value）
+                if let Some(inputs) = node.get("inputs").and_then(|i| i.as_object()) {
+                    for (key, value) in inputs {
+                        let is_text_key = matches!(
+                            key.as_str(),
+                            "text"
+                                | "prompt"
+                                | "positive"
+                                | "negative"
+                                | "caption"
+                                | "string"
+                                | "value"
+                        );
+                        if !is_text_key {
+                            continue;
+                        }
+                        let Some(s) = value.as_str() else { continue };
+                        let s = s.trim();
+                        if s.is_empty() {
+                            continue;
+                        }
+                        segments.push(format!("[{display}]\n{s}"));
+                    }
+                }
+            }
+        }
+        // 提示词过长时截断（与 Qwen 调用记录一致的上限）
+        let (prompt, prompt_truncated) = if segments.is_empty() {
+            (None, false)
+        } else {
+            let full = segments.join("\n\n");
+            let truncated = full.chars().count() > PROMPT_MAX_CHARS;
+            let kept: String = if truncated {
+                full.chars().take(PROMPT_MAX_CHARS).collect()
+            } else {
+                full
+            };
+            (Some(kept), truncated)
+        };
+
+        // 输出条目数量：统计 outputs 各节点下数组字段的元素个数（忽略 animated 标记）
+        let mut outputs_count: u64 = 0;
+        if let Some(outputs) = item.get("outputs").and_then(|o| o.as_object()) {
+            for (_node_id, node_out) in outputs {
+                let Some(obj) = node_out.as_object() else {
+                    continue;
+                };
+                for (k, v) in obj {
+                    if k == "animated" {
+                        continue;
+                    }
+                    if let Some(arr) = v.as_array() {
+                        outputs_count += arr.len() as u64;
+                    }
+                }
+            }
+        }
+
+        out.push(ComfyCallRecord {
+            id: prompt_id.clone(),
+            at_ms: at_ms.or(create_time),
+            duration_ms: match (at_ms, end_ms) {
+                (Some(s), Some(e)) if e >= s => Some(e - s),
+                _ => None,
+            },
+            status,
+            outputs_count,
+            node_count,
+            nodes,
+            prompt,
+            prompt_truncated,
+            error,
+        });
+    }
+    out.sort_by(|a, b| b.at_ms.cmp(&a.at_ms));
+    out
 }

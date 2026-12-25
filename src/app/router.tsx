@@ -5,6 +5,7 @@ import { AiServices } from "@/pages/AiServices";
 import { ActivityPage } from "@/pages/Activity";
 import { GpuMonitor } from "@/pages/GpuMonitor";
 import { Overview } from "@/pages/Overview";
+import { QwenCalls } from "@/pages/QwenCalls";
 import { SettingsPage } from "@/pages/Settings";
 
 /** 路由表：默认进入 Overview（HashRouter 位于 App 根部，适配 Tauri 的静态资源加载） */
@@ -22,13 +23,14 @@ function AnimatedRoutes() {
         initial={{ opacity: 0, y: 6 }}
         animate={{ opacity: 1, y: 0 }}
         exit={{ opacity: 0, y: -4 }}
-        transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-        className="mx-auto w-full max-w-[1400px] px-6 py-5"
+        transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+        className="mx-auto w-full max-w-[1400px] px-5 py-4 lg:px-6 lg:py-5"
       >
         <Routes location={location}>
           <Route path="/" element={<Overview />} />
           <Route path="/gpu" element={<GpuMonitor />} />
           <Route path="/services" element={<AiServices />} />
+          <Route path="/calls" element={<QwenCalls />} />
           <Route path="/activity" element={<ActivityPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="*" element={<Overview />} />

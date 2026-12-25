@@ -1,0 +1,645 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>AI Guardian · 远程控制</title>
+<style>
+  :root {
+    --bg: #0a0f1d;
+    --panel: rgba(22, 31, 52, 0.82);
+    --panel-2: rgba(15, 22, 39, 0.72);
+    --tile: rgba(255, 255, 255, 0.045);
+    --ink: #e9effc;
+    --ink-2: #a7b6d4;
+    --ink-3: #74839f;
+    --accent: #5b9cff;
+    --ok: #3ecf8e;
+    --warn: #f0b350;
+    --danger: #f07878;
+    --border: rgba(255, 255, 255, 0.09);
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    min-height: 100vh;
+    background:
+      radial-gradient(1100px 520px at 12% -10%, rgba(91, 156, 255, 0.16), transparent 60%),
+      radial-gradient(900px 500px at 100% 0%, rgba(62, 207, 142, 0.10), transparent 55%),
+      var(--bg);
+    color: var(--ink);
+    font: 14px/1.55 "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 18px 16px 36px; }
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 12px; margin-bottom: 16px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .logo {
+    width: 36px; height: 36px; border-radius: 10px; flex: none;
+    display: grid; place-items: center; font-weight: 800; font-size: 13px; letter-spacing: .04em;
+    color: #0b1020; background: linear-gradient(135deg, #7fb4ff, #4d8dff);
+    box-shadow: 0 8px 22px -10px rgba(91, 156, 255, .8);
+  }
+  .brand h1 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: .01em; white-space: nowrap; }
+  .brand small { display: block; color: var(--ink-3); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+  .head-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+    border-radius: 999px; background: var(--tile); color: var(--ink-2); font-size: 12px;
+    border: 1px solid var(--border);
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); }
+  .dot.live { background: var(--ok); box-shadow: 0 0 0 3px rgba(62, 207, 142, .18); }
+  .dot.off { background: var(--danger); }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    height: 34px; padding: 0 14px; border-radius: 9px; border: 0; cursor: pointer;
+    font: inherit; font-size: 13px; font-weight: 600; color: var(--ink);
+    background: rgba(255, 255, 255, 0.08); transition: filter .15s, background .15s, transform .1s;
+    white-space: nowrap; text-decoration: none;
+  }
+  .btn:hover { background: rgba(255, 255, 255, 0.13); }
+  .btn:active { transform: scale(.98); }
+  .btn:disabled, .btn.disabled { opacity: .42; cursor: not-allowed; pointer-events: none; }
+  .btn.primary { background: var(--accent); color: #08111f; }
+  .btn.primary:hover { filter: brightness(1.08); background: var(--accent); }
+  .btn.ok { background: rgba(62, 207, 142, .16); color: var(--ok); }
+  .btn.ok:hover { background: rgba(62, 207, 142, .24); }
+  .btn.danger { background: rgba(240, 120, 120, .15); color: var(--danger); }
+  .btn.danger:hover { background: rgba(240, 120, 120, .23); }
+  .btn.sm { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 8px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 16px; backdrop-filter: blur(10px);
+  }
+  .sec-title {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin: 18px 2px 8px; font-size: 11.5px; font-weight: 700; letter-spacing: .12em;
+    text-transform: uppercase; color: var(--ink-3);
+  }
+  .gpu-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .tile { background: var(--tile); border-radius: 11px; padding: 12px 14px; min-width: 0; }
+  .tile .k { font-size: 11px; color: var(--ink-3); letter-spacing: .05em; }
+  .tile .v { margin-top: 3px; font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .tile .s { margin-top: 2px; font-size: 11.5px; color: var(--ink-2); }
+  .bar { height: 5px; border-radius: 99px; background: rgba(255, 255, 255, .08); margin-top: 8px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #5b9cff, #7fd0ff); }
+  .gpu-meta { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 11.5px; color: var(--ink-3); }
+  .svc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .svc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .svc-name { font-size: 15px; font-weight: 650; }
+  .svc-sub { font-size: 10.5px; letter-spacing: .1em; color: var(--ink-3); text-transform: uppercase; margin-top: 1px; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 600; white-space: nowrap; flex: none;
+  }
+  .st-online { background: rgba(62, 207, 142, .15); color: var(--ok); }
+  .st-offline, .st-probing { background: rgba(255, 255, 255, .07); color: var(--ink-2); }
+  .st-degraded, .st-timeout { background: rgba(240, 179, 80, .15); color: var(--warn); }
+  .st-error, .st-interrupted { background: rgba(240, 120, 120, .15); color: var(--danger); }
+  .st-success { background: rgba(62, 207, 142, .15); color: var(--ok); }
+  .st-unknown { background: rgba(255, 255, 255, .07); color: var(--ink-2); }
+  .kv { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 5px 0; font-size: 12.5px; border-bottom: 1px dashed rgba(255, 255, 255, .06); }
+  .kv:last-of-type { border-bottom: 0; }
+  .kv span { color: var(--ink-3); }
+  .kv b { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .ok { color: var(--ok); } .bad { color: var(--danger); } .warn { color: var(--warn); }
+  .actions { display: flex; gap: 8px; margin-top: 12px; }
+  .actions .btn { flex: 1; height: 36px; }
+  .fb { margin-top: 8px; font-size: 12px; line-height: 1.5; word-break: break-word; }
+  .fb.pending { color: var(--ink-2); }
+  .list { display: flex; flex-direction: column; gap: 2px; }
+  .row {
+    display: flex; align-items: flex-start; gap: 10px; padding: 7px 10px; border-radius: 9px;
+    background: rgba(255, 255, 255, .028); font-size: 12.5px;
+  }
+  .row + .row { margin-top: 4px; }
+  .row .t { color: var(--ink-3); font-variant-numeric: tabular-nums; flex: none; width: 62px; }
+  .row .m { min-width: 0; flex: 1; word-break: break-word; }
+  .kd { width: 7px; height: 7px; border-radius: 50%; margin-top: 6px; flex: none; background: var(--ink-3); }
+  .kd.ok { background: var(--ok); } .kd.error { background: var(--danger); }
+  .kd.warn { background: var(--warn); } .kd.action { background: var(--accent); }
+  .tabs { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: rgba(255, 255, 255, .06); margin-bottom: 10px; }
+  .tab {
+    border: 0; background: transparent; color: var(--ink-2); font: inherit; font-size: 12.5px;
+    font-weight: 600; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+  }
+  .tab.active { background: var(--accent); color: #08111f; }
+  .call {
+    padding: 8px 10px; border-radius: 10px; background: rgba(255, 255, 255, .028);
+    cursor: pointer; user-select: none;
+  }
+  .call + .call { margin-top: 5px; }
+  .call:hover { background: rgba(255, 255, 255, .055); }
+  .call-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 12.5px; }
+  .call-line .time { font-variant-numeric: tabular-nums; color: var(--ink); font-weight: 600; }
+  .call-line .meta { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+  .call-line .chev { margin-left: auto; color: var(--ink-3); font-size: 11px; }
+  .detail { margin-top: 9px; padding-top: 9px; border-top: 1px dashed rgba(255, 255, 255, .08); cursor: default; }
+  .detail .lbl { font-size: 11px; color: var(--ink-3); letter-spacing: .05em; margin-bottom: 4px; }
+  pre {
+    margin: 0 0 8px; padding: 10px 12px; border-radius: 9px; background: rgba(0, 0, 0, .28);
+    color: var(--ink-2); font: 12px/1.6 "Cascadia Mono", Consolas, monospace;
+    white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto;
+  }
+  .empty { padding: 18px 10px; text-align: center; color: var(--ink-3); font-size: 12.5px; }
+  .errbox { background: rgba(240, 120, 120, .12); color: var(--danger); border-radius: 9px; padding: 8px 10px; font-size: 12px; word-break: break-word; margin-bottom: 8px; }
+  footer { margin-top: 22px; text-align: center; color: var(--ink-3); font-size: 11.5px; line-height: 1.8; }
+  /* 令牌输入遮罩 */
+  #login {
+    position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 18px;
+    background: rgba(5, 9, 18, .78); backdrop-filter: blur(8px);
+  }
+  #login.hidden { display: none; }
+  .login-card { width: min(420px, 100%); }
+  .login-card h2 { margin: 0 0 6px; font-size: 16px; }
+  .login-card p { margin: 0 0 14px; color: var(--ink-2); font-size: 12.5px; line-height: 1.65; }
+  .login-row { display: flex; gap: 8px; }
+  input[type=password], input[type=text] {
+    flex: 1; min-width: 0; height: 36px; padding: 0 12px; border-radius: 9px; outline: none;
+    border: 1px solid var(--border); background: rgba(0, 0, 0, .28); color: var(--ink); font: 13px/1 Consolas, monospace;
+  }
+  input:focus { border-color: var(--accent); }
+  .login-err { margin-top: 8px; font-size: 12px; color: var(--danger); min-height: 16px; }
+  @media (max-width: 760px) {
+    .svc-grid { grid-template-columns: 1fr; }
+    .gpu-grid { grid-template-columns: 1fr; }
+    .brand h1 { font-size: 14.5px; }
+    .wrap { padding: 14px 12px 28px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <div class="logo">AG</div>
+      <div>
+        <h1>AI GUARDIAN · 远程控制</h1>
+        <small id="conn-sub">Remote Console</small>
+      </div>
+    </div>
+    <div class="head-right">
+      <span class="pill"><span id="conn-dot" class="dot"></span><span id="conn-text">连接中…</span></span>
+      <button class="btn sm" data-act="refresh">刷新</button>
+      <button class="btn sm" data-act="logout">更换令牌</button>
+    </div>
+  </header>
+
+  <div class="sec-title"><span id="gpu-title">GPU 遥测</span><span id="gpu-updated"></span></div>
+  <section id="gpu" class="card"></section>
+
+  <div class="sec-title"><span id="svc-title">AI 服务</span><span id="svc-hint"></span></div>
+  <section id="services" class="svc-grid"></section>
+
+  <div class="sec-title"><span id="act-title">活动日志</span></div>
+  <section id="activity" class="card"></section>
+
+  <div class="sec-title"><span id="calls-title">调用记录</span></div>
+  <section id="calls" class="card"></section>
+
+  <footer id="foot"></footer>
+</div>
+
+<div id="login" class="hidden">
+  <div class="card login-card">
+    <h2 id="login-title">需要访问令牌</h2>
+    <p id="login-desc">请输入桌面端「设置 → 远程控制模式」中显示的访问令牌，或直接打开带 token 参数的完整地址。</p>
+    <div class="login-row">
+      <input id="login-token" type="password" autocomplete="off" spellcheck="false" placeholder="访问令牌">
+      <button class="btn primary" data-act="login">进入</button>
+    </div>
+    <div id="login-err" class="login-err"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var token = '';
+  var snap = null;
+  var activity = [];
+  var calls = { qwen: null, comfy: null };
+  var callsTab = 'qwen';
+  var busy = {};
+  var feedback = {};
+  var expanded = {};
+  var lastSync = null;
+  var conn = 'connecting';
+  var snapshotBusy = false;
+  var timers = [];
+  // ComfyUI 远程访问地址（后端 TCP 转发地址，未监听时为 null）
+  var comfyUrl = null;
+
+  // ---------- 工具 ----------
+  function esc(v) {
+    return String(v == null ? '' : v)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function lang() { return snap && snap.settings && snap.settings.language === 'en' ? 'en' : 'zh'; }
+  function tr(zh, en) { return lang() === 'en' ? en : zh; }
+  function fmtGb(mb) { return (Number(mb || 0) / 1024).toFixed(1); }
+  function fmtMs(ms) { return ms == null ? '—' : (ms >= 1000 ? (ms / 1000).toFixed(2) + ' s' : Math.round(ms) + ' ms'); }
+  function fmtClock(ms) {
+    if (!ms) return '—';
+    try { return new Date(ms).toLocaleTimeString('zh-CN', { hour12: false }); } catch (e) { return '—'; }
+  }
+  function num(v, d) { return typeof v === 'number' && isFinite(v) ? v.toFixed(d) : '—'; }
+
+  function stateLabel(s) {
+    var map = {
+      probing: tr('探测中', 'Probing'), online: tr('在线', 'Online'), degraded: tr('降级', 'Degraded'),
+      offline: tr('离线', 'Offline'), error: tr('错误', 'Error'), timeout: tr('超时', 'Timeout')
+    };
+    return map[s] || s;
+  }
+  function comfyStatusLabel(s) {
+    var map = {
+      success: tr('成功', 'Success'), error: tr('失败', 'Error'),
+      interrupted: tr('已取消', 'Interrupted'), unknown: tr('未知', 'Unknown')
+    };
+    return map[s] || s;
+  }
+
+  // ---------- 令牌与登录 ----------
+  function readTokenFromLocation() {
+    try {
+      var p = new URLSearchParams(location.search);
+      var t = p.get('token');
+      if (t) {
+        token = t;
+        try { localStorage.setItem('aig_remote_token', t); } catch (e) {}
+        history.replaceState(null, '', location.pathname);
+        return;
+      }
+    } catch (e) {}
+    try { token = localStorage.getItem('aig_remote_token') || ''; } catch (e) { token = ''; }
+  }
+  function showLogin(msg) {
+    var el = document.getElementById('login');
+    el.classList.remove('hidden');
+    document.getElementById('login-err').textContent = msg || '';
+    var input = document.getElementById('login-token');
+    input.value = '';
+    setTimeout(function () { input.focus(); }, 30);
+  }
+  function hideLogin() { document.getElementById('login').classList.add('hidden'); }
+
+  function submitLogin() {
+    var input = document.getElementById('login-token');
+    var v = (input.value || '').trim();
+    if (!v) { document.getElementById('login-err').textContent = tr('请输入访问令牌', 'Please enter the access token'); return; }
+    token = v;
+    try { localStorage.setItem('aig_remote_token', v); } catch (e) {}
+    hideLogin();
+    refreshAll();
+  }
+
+  // ---------- API ----------
+  async function api(path, opts) {
+    var sep = path.indexOf('?') >= 0 ? '&' : '?';
+    var res = await fetch(path + sep + 'token=' + encodeURIComponent(token), {
+      method: (opts && opts.method) || 'GET',
+      cache: 'no-store'
+    });
+    if (res.status === 401) {
+      var err401 = new Error('unauthorized');
+      err401.unauthorized = true;
+      showLogin(tr('访问令牌无效，请重新输入', 'Invalid access token'));
+      throw err401;
+    }
+    var data = null;
+    try { data = await res.json(); } catch (e) { data = {}; }
+    if (!res.ok) {
+      var err = new Error((data.code ? data.code + ': ' : '') + (data.message || ('HTTP ' + res.status)));
+      err.code = data.code;
+      throw err;
+    }
+    return data;
+  }
+
+  async function refreshSnapshot() {
+    if (snapshotBusy) return;
+    snapshotBusy = true;
+    try {
+      var s = await api('/api/snapshot');
+      snap = s;
+      lastSync = Date.now();
+      conn = 'live';
+      // ComfyUI 在线且尚未取得转发地址时，向后端查询远程访问地址（「打开 ComfyUI」按钮用）
+      var comfySvc = (s.services || []).filter(function (x) { return x.id === 'comfyui'; })[0];
+      if (comfySvc && comfySvc.state === 'online' && !comfyUrl) {
+        try {
+          var info = await api('/api/comfy-url');
+          comfyUrl = info && info.url ? info.url : null;
+        } catch (e) {}
+      }
+      render();
+    } catch (e) {
+      if (!e.unauthorized) { conn = 'offline'; render(); }
+    } finally {
+      snapshotBusy = false;
+    }
+  }
+  async function refreshActivity() {
+    try { activity = await api('/api/activity'); renderActivity(); } catch (e) {}
+  }
+  async function refreshCalls() {
+    try {
+      if (callsTab === 'qwen') calls.qwen = await api('/api/qwen-calls');
+      else calls.comfy = await api('/api/comfy-calls');
+      renderCalls();
+    } catch (e) {}
+  }
+  async function refreshAll() {
+    await refreshSnapshot();
+    if (conn === 'live') { await Promise.all([refreshActivity(), refreshCalls()]); }
+  }
+
+  // ---------- 启停动作 ----------
+  async function doAction(id, act) {
+    if (busy[id]) return;
+    busy[id] = act;
+    feedback[id] = null;
+    render();
+    try {
+      var res = await api('/api/service/' + encodeURIComponent(id) + '/' + act, { method: 'POST' });
+      feedback[id] = { ok: res.message || (act === 'start' ? tr('已启动', 'Started') : tr('已停止', 'Stopped')) };
+    } catch (e) {
+      if (!e.unauthorized) feedback[id] = { err: e.message || String(e) };
+    } finally {
+      delete busy[id];
+      await refreshSnapshot();
+      render();
+    }
+  }
+
+  async function doRefresh() {
+    try { await api('/api/refresh', { method: 'POST' }); } catch (e) {}
+    await refreshAll();
+  }
+
+  // ---------- 渲染 ----------
+  function pendingOf(svc) {
+    if (busy[svc.id]) return busy[svc.id];
+    if (svc.busy) return svc.busyAction === 'stop' ? 'stop' : 'start';
+    return null;
+  }
+  function canStart(svc, pending) {
+    if (pending) return false;
+    if (svc.state === 'probing') return false;
+    if (svc.portListening || svc.state === 'online' || svc.state === 'degraded') return false;
+    return true;
+  }
+  function canStop(svc, pending) {
+    if (pending) return false;
+    if (svc.state === 'probing') return false;
+    return !!svc.portListening;
+  }
+
+  function renderGpu() {
+    var el = document.getElementById('gpu');
+    var titleEl = document.getElementById('gpu-title');
+    var updEl = document.getElementById('gpu-updated');
+    titleEl.textContent = tr('GPU 遥测', 'GPU TELEMETRY');
+    if (!snap) {
+      el.innerHTML = '<div class="empty">' + tr('正在连接后端…', 'Connecting to backend…') + '</div>';
+      updEl.textContent = '';
+      return;
+    }
+    var g = snap.gpu || {};
+    var s = g.snapshot;
+    updEl.textContent = g.updatedAt ? tr('更新于 ', 'Updated ') + g.updatedAt : '';
+    if (!s) {
+      el.innerHTML = '<div class="empty">' + esc(g.lastError || tr('等待首次采样…', 'Waiting for first sample…')) + '</div>';
+      return;
+    }
+    var vram = s.memUsedPct + '%';
+    el.innerHTML =
+      '<div class="gpu-grid">' +
+        '<div class="tile"><div class="k">' + tr('显存占用', 'VRAM USAGE') + '</div>' +
+          '<div class="v">' + vram + '</div>' +
+          '<div class="s">' + fmtGb(s.memUsedMb) + ' / ' + fmtGb(s.memTotalMb) + ' GB</div>' +
+          '<div class="bar"><i style="width:' + Math.max(0, Math.min(100, s.memUsedPct)) + '%"></i></div></div>' +
+        '<div class="tile"><div class="k">' + tr('GPU 利用率', 'GPU UTILIZATION') + '</div>' +
+          '<div class="v">' + esc(s.utilGpuPct) + '%</div>' +
+          '<div class="s">' + esc(s.model) + '</div></div>' +
+        '<div class="tile"><div class="k">' + tr('温度', 'TEMPERATURE') + '</div>' +
+          '<div class="v ' + (s.tempC >= 85 ? 'bad' : s.tempC >= 75 ? 'warn' : '') + '">' + esc(s.tempC) + '°C</div>' +
+          '<div class="s">' + tr('核心温度', 'Core temperature') + '</div></div>' +
+      '</div>' +
+      '<div class="gpu-meta"><span>' + tr('GPU 状态：', 'GPU state: ') + esc(stateLabel(g.state)) + '</span>' +
+      '<span>' + tr('最近采样：', 'Last sample: ') + esc(g.updatedAt || '—') + '</span></div>';
+  }
+
+  function renderServices() {
+    var el = document.getElementById('services');
+    var hintEl = document.getElementById('svc-hint');
+    document.getElementById('svc-title').textContent = tr('AI 服务', 'AI SERVICES');
+    hintEl.textContent = tr('两个服务共享 24 GB 显存，互斥运行', 'Shared 24 GB VRAM · mutually exclusive');
+    if (!snap || !snap.services) {
+      el.innerHTML = '<div class="card empty">' + tr('等待服务状态…', 'Waiting for service status…') + '</div>';
+      return;
+    }
+    el.innerHTML = snap.services.map(function (svc) {
+      var pending = pendingOf(svc);
+      var startOk = canStart(svc, pending);
+      var stopOk = canStop(svc, pending);
+      var fb = feedback[svc.id];
+      var html = '<div class="card">';
+      html += '<div class="svc-head"><div><div class="svc-name">' + esc(svc.name) + '</div>' +
+        '<div class="svc-sub">' + esc(svc.kind) + '</div></div>' +
+        '<span class="badge st-' + esc(svc.state) + '"><span class="dot" style="background:currentColor"></span>' +
+        esc(stateLabel(svc.state)) + '</span></div>';
+      html += '<div style="margin-top:10px">' +
+        '<div class="kv"><span>' + tr('端口', 'Port') + '</span><b>' + esc(svc.port) + '</b></div>' +
+        '<div class="kv"><span>PID</span><b>' + esc(svc.pid == null ? '—' : svc.pid) + '</b></div>' +
+        '<div class="kv"><span>HTTP ' + tr('健康', 'Health') + '</span><b class="' + (svc.state === 'probing' ? '' : svc.httpOk ? 'ok' : 'bad') + '">' +
+          (svc.state === 'probing' ? '—' : svc.httpOk ? tr('正常', 'OK') : tr('无响应', 'No response')) + '</b></div>' +
+        '<div class="kv"><span>' + tr('最后探测', 'Last probe') + '</span><b>' + esc(svc.probedAt || '—') + '</b></div>' +
+        '</div>';
+      html += '<div class="actions">' +
+        '<button class="btn ok" data-act="start" data-id="' + esc(svc.id) + '"' + (startOk ? '' : ' disabled') + '>' +
+          (pending === 'start' ? tr('启动中…', 'STARTING…') : tr('启动', 'START')) + '</button>' +
+        '<button class="btn danger" data-act="stop" data-id="' + esc(svc.id) + '"' + (stopOk ? '' : ' disabled') + '>' +
+          (pending === 'stop' ? tr('停止中…', 'STOPPING…') : tr('停止', 'STOP')) + '</button>' +
+        '</div>';
+      // ComfyUI 卡片：服务在线时提供「打开 ComfyUI」跳转按钮（经后端 TCP 转发端口访问）
+      if (svc.id === 'comfyui' && comfyUrl) {
+        var openOk = svc.state === 'online';
+        html += '<div class="actions">' +
+          '<a class="btn primary' + (openOk ? '' : ' disabled') + '"' +
+            (openOk ? ' href="' + esc(comfyUrl) + '" target="_blank" rel="noopener noreferrer"' : ' aria-disabled="true"') + '>' +
+            tr('打开 ComfyUI 页面', 'OPEN COMFYUI') + '</a>' +
+          '</div>';
+      }
+      if (pending) {
+        html += '<div class="fb pending">' + (pending === 'start'
+          ? tr('正在启动服务，等待后端真实结果…', 'Starting service, waiting for backend result…')
+          : tr('正在停止服务，等待后端真实结果…', 'Stopping service, waiting for backend result…')) + '</div>';
+      }
+      if (fb && fb.ok) html += '<div class="fb ok">' + esc(fb.ok) + '</div>';
+      if (fb && fb.err) html += '<div class="fb bad">' + esc(fb.err) + '</div>';
+      if (svc.lastError) html += '<div class="fb bad">' + tr('最近错误：', 'Last error: ') + esc(svc.lastError) + '</div>';
+      html += '</div>';
+      return html;
+    }).join('');
+  }
+
+  function renderActivity() {
+    var el = document.getElementById('activity');
+    document.getElementById('act-title').textContent = tr('活动日志', 'ACTIVITY');
+    var items = activity && activity.length ? activity.slice(0, 30) : (snap && snap.activity ? snap.activity : []);
+    if (!items.length) {
+      el.innerHTML = '<div class="empty">' + tr('暂无活动记录', 'No activity yet') + '</div>';
+      return;
+    }
+    el.innerHTML = '<div class="list">' + items.map(function (a) {
+      return '<div class="row"><span class="t">' + esc(a.time || fmtClock(a.ts)) + '</span>' +
+        '<span class="kd ' + esc(a.kind) + '"></span><span class="m">' + esc(a.message) + '</span></div>';
+    }).join('') + '</div>';
+  }
+
+  function renderCalls() {
+    var el = document.getElementById('calls');
+    document.getElementById('calls-title').textContent = tr('调用记录', 'CALL RECORDS');
+    var tabs = '<div class="tabs">' +
+      '<button class="tab' + (callsTab === 'qwen' ? ' active' : '') + '" data-act="tab" data-tab="qwen">' + tr('Qwen4 大模型', 'Qwen4 LLM') + '</button>' +
+      '<button class="tab' + (callsTab === 'comfy' ? ' active' : '') + '" data-act="tab" data-tab="comfy">' + tr('ComfyUI 工作流', 'ComfyUI Workflows') + '</button>' +
+      '</div>';
+    var body = '';
+    if (callsTab === 'qwen') {
+      var q = calls.qwen;
+      var recs = q && q.records ? q.records : [];
+      if (!recs.length) {
+        body = '<div class="empty">' + tr('暂无 Qwen4 调用记录', 'No Qwen4 calls recorded yet') + '</div>';
+      } else {
+        body = recs.slice(0, 50).map(function (r, i) {
+          var key = 'q' + i;
+          var open = !!expanded[key];
+          var line = '<div class="call-line">' +
+            '<span class="time">' + esc(fmtClock(r.atMs)) + '</span>' +
+            '<span class="meta">' + tr('提示 ', 'Prompt ') + esc(r.promptTokens) + ' tok</span>' +
+            '<span class="meta">' + tr('生成 ', 'Gen ') + esc(r.evalTokens) + ' tok</span>' +
+            '<span class="meta">' + num(r.evalTps, 1) + ' tok/s</span>' +
+            '<span class="meta">' + fmtMs(r.totalMs) + '</span>' +
+            '<span class="chev">' + (open ? '▾' : '▸') + '</span></div>';
+          var detail = '';
+          if (open) {
+            detail = '<div class="detail"><div class="lbl">' + tr('提示词', 'Prompt') + (r.promptTruncated ? tr('（已截断）', ' (truncated)') : '') + '</div>' +
+              (r.prompt ? '<pre>' + esc(r.prompt) + '</pre>' : '<div class="fb">' + tr('未记录到提示词', 'No prompt captured') + '</div>') + '</div>';
+          }
+          return '<div class="call" data-act="toggle" data-key="' + key + '">' + line + detail + '</div>';
+        }).join('');
+      }
+    } else {
+      var c = calls.comfy;
+      var crecs = c && c.records ? c.records : [];
+      if (!crecs.length) {
+        body = '<div class="empty">' + tr('暂无 ComfyUI 工作流记录', 'No ComfyUI workflow runs recorded yet') + '</div>';
+      } else {
+        body = crecs.slice(0, 50).map(function (r, i) {
+          var key = 'c' + i;
+          var open = !!expanded[key];
+          var line = '<div class="call-line">' +
+            '<span class="time">' + esc(fmtClock(r.atMs)) + '</span>' +
+            '<span class="badge st-' + esc(r.status) + '">' + esc(comfyStatusLabel(r.status)) + '</span>' +
+            '<span class="meta">' + fmtMs(r.durationMs) + '</span>' +
+            '<span class="meta">' + tr('输出 ', 'Outputs ') + esc(r.outputsCount) + '</span>' +
+            '<span class="meta">' + tr('节点 ', 'Nodes ') + esc(r.nodeCount) + '</span>' +
+            '<span class="chev">' + (open ? '▾' : '▸') + '</span></div>';
+          var detail = '';
+          if (open) {
+            detail = '<div class="detail">';
+            if (r.error) detail += '<div class="errbox">' + esc(r.error) + '</div>';
+            detail += '<div class="lbl">' + tr('工作流中的提示词', 'Prompt in workflow') + (r.promptTruncated ? tr('（已截断）', ' (truncated)') : '') + '</div>' +
+              (r.prompt ? '<pre>' + esc(r.prompt) + '</pre>' : '<div class="fb">' + tr('未找到文本提示词', 'No text prompt found') + '</div>') +
+              '<div class="lbl">' + tr('节点流程', 'Node flow') + '</div>' +
+              '<pre>' + esc((r.nodes || []).join(' → ') || '—') + '</pre></div>';
+          }
+          return '<div class="call" data-act="toggle" data-key="' + key + '">' + line + detail + '</div>';
+        }).join('');
+      }
+    }
+    el.innerHTML = tabs + body;
+  }
+
+  function renderHeader() {
+    var dot = document.getElementById('conn-dot');
+    var txt = document.getElementById('conn-text');
+    dot.className = 'dot' + (conn === 'live' ? ' live' : conn === 'offline' ? ' off' : '');
+    txt.textContent = conn === 'live' ? tr('实时', 'Live') : conn === 'offline' ? tr('连接断开', 'Offline') : tr('连接中…', 'Connecting…');
+    document.getElementById('conn-sub').textContent = lastSync
+      ? tr('同步于 ', 'Synced ') + fmtClock(lastSync)
+      : 'Remote Console';
+  }
+
+  function render() {
+    renderHeader();
+    renderGpu();
+    renderServices();
+    renderActivity();
+    renderCalls();
+    var foot = document.getElementById('foot');
+    foot.innerHTML = tr('通过 Tailscale 加密隧道访问 · 令牌认证 · 数据全部来自本机真实状态', 'Via Tailscale encrypted tunnel · token auth · all data comes from the host') +
+      (snap && snap.version ? ' · v' + esc(snap.version) : '');
+  }
+
+  // ---------- 事件委托 ----------
+  document.addEventListener('click', function (ev) {
+    var el = ev.target.closest('[data-act]');
+    if (!el) return;
+    var act = el.getAttribute('data-act');
+    if (act === 'start' || act === 'stop') {
+      ev.stopPropagation();
+      doAction(el.getAttribute('data-id'), act);
+    } else if (act === 'refresh') {
+      doRefresh();
+    } else if (act === 'tab') {
+      callsTab = el.getAttribute('data-tab') === 'comfy' ? 'comfy' : 'qwen';
+      render();
+      refreshCalls();
+    } else if (act === 'toggle') {
+      var key = el.getAttribute('data-key');
+      expanded[key] = !expanded[key];
+      render();
+    } else if (act === 'login') {
+      submitLogin();
+    } else if (act === 'logout') {
+      try { localStorage.removeItem('aig_remote_token'); } catch (e) {}
+      token = '';
+      showLogin('');
+    }
+  });
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter' && document.activeElement && document.activeElement.id === 'login-token') {
+      submitLogin();
+    }
+  });
+
+  // ---------- 启动 ----------
+  readTokenFromLocation();
+  render();
+  if (!token) {
+    showLogin('');
+  } else {
+    refreshAll();
+    timers.push(setInterval(refreshSnapshot, 2000));
+    timers.push(setInterval(function () {
+      if (document.visibilityState === 'visible' && conn === 'live') {
+        refreshActivity();
+        refreshCalls();
+      }
+    }, 4000));
+  }
+})();
+</script>
+</body>
+</html>

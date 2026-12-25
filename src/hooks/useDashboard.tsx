@@ -32,6 +32,10 @@ const DEFAULT_SETTINGS: Settings = {
   theme: "dark",
   animations: true,
   language: "zh",
+  remoteEnabled: false,
+  remotePort: 18790,
+  remoteToken: "",
+  comfyStableMode: false,
 };
 
 const INITIAL_GPU: GpuUpdateEvent = {

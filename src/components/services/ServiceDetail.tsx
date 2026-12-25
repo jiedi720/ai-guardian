@@ -1,6 +1,18 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { motion } from "motion/react";
-import { Clock3, Globe, Hash, HeartPulse, Info, Radio, Timer } from "lucide-react";
+import {
+  AlertCircle,
+  ChevronDown,
+  Clock3,
+  ExternalLink,
+  FileText,
+  Globe,
+  Hash,
+  HeartPulse,
+  Info,
+  Radio,
+  Timer,
+} from "lucide-react";
 
 import {
   ActionFeedback,
@@ -9,12 +21,14 @@ import {
   serviceIcon,
 } from "@/components/services/ServiceCard";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { useDashboard } from "@/hooks/useDashboard";
-import { cn, serviceStateLabel, serviceStateTone } from "@/lib/utils";
+import { openComfyuiPage, openServiceLog } from "@/lib/tauri";
+import { cn, normalizeError, serviceStateLabel, serviceStateTone } from "@/lib/utils";
 import type { ServiceActionState, ServiceStatusDto } from "@/types";
 
-/** 详情字段 */
+/** 详情字段（三级内嵌表面，无描边） */
 function Field({
   icon,
   label,
@@ -27,14 +41,14 @@ function Field({
   tone?: "success" | "danger" | "muted";
 }) {
   return (
-    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-secondary)] px-3.5 py-3">
-      <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-ink-3">
+    <div className="surface-3 min-w-0 rounded-[10px] px-3 py-2.5">
+      <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-ink-3">
         {icon}
-        {label}
+        <span className="truncate">{label}</span>
       </div>
       <div
         className={cn(
-          "mt-1.5 truncate text-sm font-medium text-ink tabular",
+          "mt-1.5 truncate text-[13px] font-medium text-ink tabular",
           tone === "success" && "text-[var(--success)]",
           tone === "danger" && "text-[var(--danger)]",
           tone === "muted" && "text-ink-2",
@@ -42,6 +56,28 @@ function Field({
       >
         {children}
       </div>
+    </div>
+  );
+}
+
+/** 最近错误提示：默认折叠为两行，长文本可展开查看完整内容 */
+function ErrorNotice({ text }: { text: string }) {
+  const { t } = useDashboard();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mt-3 rounded-xl bg-[var(--danger-soft)] px-3.5 py-2.5 text-[12px] leading-relaxed text-[var(--danger)]">
+      <div className="flex items-start gap-2">
+        <Info className="mt-0.5 size-3.5 shrink-0" />
+        <span className={cn("min-w-0 flex-1 break-words", !open && "line-clamp-2")}>{text}</span>
+      </div>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="mt-1.5 inline-flex items-center gap-1 rounded-md pl-5 text-[11px] font-medium text-[var(--danger)] transition-opacity hover:opacity-80"
+      >
+        {open ? t("svc.collapse") : t("svc.expand")}
+        <ChevronDown className={cn("size-3 transition-transform", open && "rotate-180")} />
+      </button>
     </div>
   );
 }
@@ -65,44 +101,47 @@ export function ServiceDetail({
   const tone = serviceStateTone(service.state);
   const pending = resolvePending(service, action);
   const probing = service.state === "probing";
+  // 打开 ComfyUI 页面失败时的后端错误信息（例如服务刚好停止）
+  const [pageError, setPageError] = useState<string | null>(null);
+  // ComfyUI 页面仅在端口已监听时可跳转（探测中 / 未运行时禁用按钮）
+  const comfyOnline = !probing && service.portListening;
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 8 }}
+      initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.3, delay, ease: [0.22, 1, 0.36, 1] }}
-      whileHover={{ y: -2 }}
+      transition={{ duration: 0.22, delay, ease: [0.22, 1, 0.36, 1] }}
     >
-      <Card className="p-5">
+      <Card className="p-4 sm:p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-center gap-3">
+          <div className="flex min-w-0 items-center gap-3">
             <span
               className={cn(
-                "flex size-11 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface-secondary)]",
+                "flex size-10 shrink-0 items-center justify-center rounded-[10px] bg-[var(--surface-tertiary)]",
                 service.id === "qwen4" ? "text-[var(--accent)]" : "text-[var(--success)]",
               )}
             >
-              <Icon className="size-5" strokeWidth={1.8} />
+              <Icon className="size-[18px]" strokeWidth={1.8} />
             </span>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-base font-semibold tracking-tight text-ink">
+                <h2 className="text-[15px] font-semibold tracking-tight text-ink">
                   {service.name}
                 </h2>
-                <span className="rounded-md border border-[var(--border)] bg-[var(--surface-secondary)] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-ink-3">
+                <span className="rounded-md bg-[var(--surface-tertiary)] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-ink-3">
                   {t(`svc.kind.${service.id}`)}
                 </span>
               </div>
-              <p className="mt-1 font-mono text-[11px] text-ink-3">{service.displayName}</p>
+              <p className="mt-0.5 truncate font-mono text-[11px] text-ink-3">{service.displayName}</p>
             </div>
           </div>
-          <Badge tone={tone} className="px-3 py-1 text-[11px]">
+          <Badge tone={tone} className="shrink-0 px-2.5 py-1">
             <span className="status-dot" style={{ color: "currentColor" }} />
             {serviceStateLabel(service.state, lang)}
           </Badge>
         </div>
 
-        <div className="mt-5 grid grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-6">
+        <div className="mt-4 grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
           <Field icon={<Globe className="size-3" />} label={t("svc.port")}>
             {service.port}
           </Field>
@@ -135,23 +174,52 @@ export function ServiceDetail({
           </Field>
         </div>
 
-        {service.lastError && (
-          <div className="mt-3 flex items-start gap-2 rounded-xl border border-[rgba(240,120,120,0.28)] bg-[var(--danger-soft)] px-3.5 py-2.5 text-[12px] leading-relaxed text-[var(--danger)]">
-            <Info className="mt-0.5 size-3.5 shrink-0" />
-            <span className="break-words">{t("svc.lastError", { error: service.lastError })}</span>
-          </div>
-        )}
+        {service.lastError && <ErrorNotice text={t("svc.lastError", { error: service.lastError })} />}
 
-        <div className="mt-5 flex flex-col gap-3">
-          <div className="max-w-md">
-            <ServiceActions
-              service={service}
-              action={action}
-              onStart={onStart}
-              onStop={onStop}
-              size="default"
-            />
+        <div className="mt-4 flex flex-col gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="min-w-[240px] max-w-md flex-1">
+              <ServiceActions
+                service={service}
+                action={action}
+                onStart={onStart}
+                onStop={onStop}
+                size="default"
+              />
+            </div>
+            <Button
+              variant="ghost"
+              size="sm"
+              title={t("svc.openLogTitle")}
+              onClick={() => void openServiceLog(service.id).catch(() => {})}
+            >
+              <FileText className="size-3.5" strokeWidth={1.9} />
+              {t("svc.openLog")}
+            </Button>
+            {service.id === "comfyui" && (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!comfyOnline}
+                title={comfyOnline ? t("svc.openComfyuiTitle") : t("svc.openComfyuiOffline")}
+                onClick={() => {
+                  setPageError(null);
+                  void openComfyuiPage().catch((err) =>
+                    setPageError(normalizeError(err).message),
+                  );
+                }}
+              >
+                <ExternalLink className="size-3.5" strokeWidth={1.9} />
+                {t("svc.openComfyui")}
+              </Button>
+            )}
           </div>
+          {pageError && (
+            <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-[var(--danger)]">
+              <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+              <span className="break-words">{t("svc.openComfyuiFailed", { error: pageError })}</span>
+            </p>
+          )}
           <div className="min-h-[18px]">
             <ActionFeedback action={action} pending={pending} />
           </div>

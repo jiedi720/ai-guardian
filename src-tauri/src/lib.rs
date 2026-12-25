@@ -4,6 +4,7 @@
 pub mod commands;
 pub mod models;
 pub mod monitor;
+pub mod remote;
 pub mod services;
 pub mod state;
 
@@ -15,7 +16,7 @@ use state::MonitorState;
 
 /// 窗口圆角半径（逻辑像素，按窗口 DPI 缩放）。
 #[cfg(windows)]
-const CORNER_RADIUS_LOGICAL: i32 = 10;
+const CORNER_RADIUS_LOGICAL: i32 = 12;
 
 /// 标记是否已启用 Windows 11 DWM 原生圆角（为 true 时缩放无需重建圆角区域）。
 #[cfg(windows)]
@@ -33,6 +34,11 @@ fn apply_window_corners(hwnd: *mut std::ffi::c_void) {
         top: i32,
         right: i32,
         bottom: i32,
+    }
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
     }
     #[link(name = "dwmapi")]
     extern "system" {
@@ -63,6 +69,8 @@ fn apply_window_corners(hwnd: *mut std::ffi::c_void) {
             redraw: i32,
         ) -> i32;
         fn GetWindowRect(hwnd: *mut std::ffi::c_void, rect: *mut Rect) -> i32;
+        fn GetClientRect(hwnd: *mut std::ffi::c_void, rect: *mut Rect) -> i32;
+        fn ClientToScreen(hwnd: *mut std::ffi::c_void, point: *mut Point) -> i32;
         fn IsZoomed(hwnd: *mut std::ffi::c_void) -> i32;
         fn GetDpiForWindow(hwnd: *mut std::ffi::c_void) -> u32;
     }
@@ -74,6 +82,9 @@ fn apply_window_corners(hwnd: *mut std::ffi::c_void) {
 
     // 路径一：Windows 11 DWM 原生圆角（DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2）
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    // Windows 11 的窗口边框颜色属性（DWMWA_BORDER_COLOR = 34），DWMWA_COLOR_NONE 表示不绘制边框
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
     let preference: u32 = 2;
     let hr = unsafe {
         DwmSetWindowAttribute(
@@ -84,6 +95,15 @@ fn apply_window_corners(hwnd: *mut std::ffi::c_void) {
         )
     };
     if hr == 0 {
+        // 无边框窗口在 Win11 上仍可能绘制 1px 外框线，显式关闭以避免黑边/白边（旧版本不支持时忽略错误）
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                &DWMWA_COLOR_NONE as *const u32 as *const std::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
         NATIVE_ROUNDED.store(true, Ordering::SeqCst);
         return;
     }
@@ -104,15 +124,39 @@ fn apply_window_corners(hwnd: *mut std::ffi::c_void) {
         if GetWindowRect(hwnd, &mut rect) == 0 {
             return;
         }
-        let width = rect.right - rect.left;
-        let height = rect.bottom - rect.top;
+        // 无边框窗口仍保留约 8px 的不可见缩放边距（WS_THICKFRAME 阴影区），
+        // 圆角区域必须对齐到可见客户区，否则圆角会落在不可见边距上导致可见四角仍是直角。
+        let mut client = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetClientRect(hwnd, &mut client) == 0 {
+            return;
+        }
+        let mut origin = Point { x: 0, y: 0 };
+        if ClientToScreen(hwnd, &mut origin) == 0 {
+            return;
+        }
+        let offset_x = origin.x - rect.left;
+        let offset_y = origin.y - rect.top;
+        let width = client.right - client.left;
+        let height = client.bottom - client.top;
         if width <= 0 || height <= 0 {
             return;
         }
         let dpi = GetDpiForWindow(hwnd);
         let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
         let radius = (CORNER_RADIUS_LOGICAL as f64 * scale).round() as i32;
-        let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2);
+        let region = CreateRoundRectRgn(
+            offset_x,
+            offset_y,
+            offset_x + width + 1,
+            offset_y + height + 1,
+            radius * 2,
+            radius * 2,
+        );
         if region.is_null() {
             return;
         }
@@ -123,10 +167,24 @@ fn apply_window_corners(hwnd: *mut std::ffi::c_void) {
     }
 }
 
+/// 将窗口在所在显示器居中（按窗口外框尺寸与显示器物理尺寸计算，支持高 DPI 与多显示器）。
+fn center_window(window: &tauri::WebviewWindow) {
+    let Ok(Some(monitor)) = window.current_monitor() else {
+        return;
+    };
+    let Ok(outer) = window.outer_size() else {
+        return;
+    };
+    let mpos = monitor.position();
+    let msize = monitor.size();
+    let x = mpos.x + (msize.width as i32 - outer.width as i32).max(0) / 2;
+    let y = mpos.y + (msize.height as i32 - outer.height as i32).max(0) / 2;
+    let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+}
+
 /// 启动 Tauri 应用。
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|app| {
             let handle = app.handle().clone();
             let settings = MonitorState::load_settings(&handle);
@@ -135,14 +193,20 @@ pub fn run() {
                 settings,
             ));
             app.manage(state.clone());
-            // 窗口四角圆角（Win11 DWM 原生 / Win10 区域裁剪回退）
-            #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {
+                // 窗口创建时为隐藏状态（visible: false），先居中并设置圆角，再显示，
+                // 避免窗口先在默认位置出现、随后移动到居中位置造成闪烁跳动。
+                center_window(&window);
+                // 窗口四角圆角（Win11 DWM 原生 / Win10 区域裁剪回退）
+                #[cfg(windows)]
                 if let Ok(hwnd) = window.hwnd() {
                     apply_window_corners(hwnd.0 as *mut std::ffi::c_void);
                 }
+                let _ = window.show();
             }
             state::spawn_monitor_tasks(handle.clone(), state.clone());
+            // 若设置中已开启远程控制模式，应用启动时自动恢复监听
+            remote::reconcile(handle.clone(), state.clone(), &state.settings());
             let init_msg = state.pick("Monitor initialized", "监控已初始化");
             let entry = state.push_activity("info", init_msg);
             let _ = handle.emit("activity://new", &entry);
@@ -156,14 +220,37 @@ pub fn run() {
                     apply_window_corners(hwnd.0 as *mut std::ffi::c_void);
                 }
             }
-            // 窗口关闭时通知后台任务循环退出，避免遗留无用的采样任务
-            if matches!(
-                event,
-                tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
-            ) {
+            // 窗口关闭：先隐藏窗口，稍后再销毁。
+            // 销毁 WebView2 子窗口与顶层窗口的过程中，系统会短暂用默认画刷重绘，
+            // 在边框隐藏的瞬间露出经典（Win2000 风格）边框/背景造成闪屏；
+            // 先隐藏窗口再销毁可确保这一过程完全不可见，用户只看到窗口干净消失。
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
                 if let Some(state) = window.try_state::<Arc<MonitorState>>() {
                     state.shutdown();
                 }
+                // 停止远程控制 HTTP 服务，避免残留监听线程
+                remote::shutdown();
+                let _ = window.hide();
+                let app = window.app_handle().clone();
+                std::thread::spawn(move || {
+                    // 留出时间让隐藏完成重绘，再销毁窗口并退出应用
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    match app.get_webview_window("main") {
+                        Some(win) => {
+                            let _ = win.destroy();
+                        }
+                        None => app.exit(0),
+                    }
+                });
+                return;
+            }
+            // 窗口销毁时通知后台任务循环退出，避免遗留无用的采样任务
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                if let Some(state) = window.try_state::<Arc<MonitorState>>() {
+                    state.shutdown();
+                }
+                remote::shutdown();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -176,8 +263,13 @@ pub fn run() {
             commands::get_activity_logs,
             commands::clear_activity_logs,
             commands::get_app_version,
+            commands::open_service_log,
+            commands::open_comfyui_page,
+            commands::get_qwen_call_logs,
+            commands::get_comfy_call_logs,
             commands::get_settings,
-            commands::update_settings
+            commands::update_settings,
+            commands::get_remote_status
         ])
         .run(tauri::generate_context!())
         .expect("error while running AI Guardian");

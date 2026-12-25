@@ -3,22 +3,17 @@ import { cva, type VariantProps } from "class-variance-authority";
 
 import { cn } from "@/lib/utils";
 
-// 状态徽标：统一的状态色语言
+// 状态徽标：无描边，统一使用柔和状态背景 + 状态色文字
 const badgeVariants = cva(
-  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider",
+  "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-[0.08em] transition-colors duration-300",
   {
     variants: {
       tone: {
-        muted:
-          "border-[var(--border)] bg-[var(--surface-secondary)] text-ink-2",
-        accent:
-          "border-[rgba(139,156,255,0.35)] bg-[var(--accent-soft)] text-[var(--accent)]",
-        success:
-          "border-[rgba(85,214,164,0.35)] bg-[var(--success-soft)] text-[var(--success)]",
-        warning:
-          "border-[rgba(242,184,102,0.35)] bg-[var(--warning-soft)] text-[var(--warning)]",
-        danger:
-          "border-[rgba(240,120,120,0.35)] bg-[var(--danger-soft)] text-[var(--danger)]",
+        muted: "bg-[var(--surface-tertiary)] text-ink-2",
+        accent: "bg-[var(--accent-soft)] text-[var(--accent)]",
+        success: "bg-[var(--success-soft)] text-[var(--success)]",
+        warning: "bg-[var(--warning-soft)] text-[var(--warning)]",
+        danger: "bg-[var(--danger-soft)] text-[var(--danger)]",
       },
     },
     defaultVariants: { tone: "muted" },

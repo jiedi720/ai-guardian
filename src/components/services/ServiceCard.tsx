@@ -62,7 +62,7 @@ export function canStopService(
   return service.portListening;
 }
 
-/** 单个信息瓦片 */
+/** 单个信息瓦片（三级内嵌表面，无描边） */
 function Tile({
   icon: Icon,
   label,
@@ -75,14 +75,14 @@ function Tile({
   tone?: "success" | "danger" | "muted";
 }) {
   return (
-    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-secondary)] px-3 py-2.5">
-      <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-ink-3">
-        <Icon className="size-3" />
-        {label}
+    <div className="surface-3 min-w-0 rounded-[10px] px-2.5 py-2">
+      <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-ink-3">
+        <Icon className="size-3 shrink-0" />
+        <span className="truncate">{label}</span>
       </div>
       <div
         className={cn(
-          "mt-1 truncate text-[13px] font-medium text-ink tabular",
+          "mt-1 truncate text-[12.5px] font-medium text-ink tabular",
           tone === "success" && "text-[var(--success)]",
           tone === "danger" && "text-[var(--danger)]",
           tone === "muted" && "text-ink-2",
@@ -143,7 +143,7 @@ export function ActionFeedback({
   );
 }
 
-/** 服务启停按钮组（START / STOP，带状态约束与 Loading） */
+/** 服务启停按钮组（START / STOP，带状态约束与 Loading；固定尺寸避免高度跳动） */
 export function ServiceActions({
   service,
   action,
@@ -223,39 +223,38 @@ export function ServiceCard({
         : "danger";
   return (
     <motion.div
-      initial={{ opacity: 0, y: 8 }}
+      initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.3, delay, ease: [0.22, 1, 0.36, 1] }}
-      whileHover={{ y: -2 }}
+      transition={{ duration: 0.22, delay, ease: [0.22, 1, 0.36, 1] }}
       className="h-full"
     >
-      <Card className="flex h-full flex-col p-5">
+      <Card className="card-hover flex h-full flex-col p-4 hover:border-[var(--border-default)]">
         <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3">
+          <div className="flex min-w-0 items-center gap-2.5">
             <span
               className={cn(
-                "flex size-10 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface-secondary)]",
+                "flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--surface-tertiary)]",
                 service.id === "qwen4" ? "text-[var(--accent)]" : "text-[var(--success)]",
               )}
             >
-              <Icon className="size-5" strokeWidth={1.8} />
+              <Icon className="size-[18px]" strokeWidth={1.8} />
             </span>
             <div className="min-w-0">
-              <div className="text-[15px] font-semibold tracking-tight text-ink">
+              <div className="truncate text-[14px] font-semibold tracking-tight text-ink">
                 {service.name}
               </div>
-              <div className="mt-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-ink-3">
+              <div className="mt-0.5 truncate text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-3">
                 {t(`svc.kind.${service.id}`)}
               </div>
             </div>
           </div>
-          <Badge tone={tone}>
+          <Badge tone={tone} className="shrink-0">
             <span className="status-dot" style={{ color: "currentColor" }} />
             {serviceStateLabel(service.state, lang)}
           </Badge>
         </div>
 
-        <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        <div className="mt-3.5 grid grid-cols-2 gap-2 sm:grid-cols-4">
           <Tile icon={Globe} label={t("svc.port")} value={service.port} />
           <Tile icon={Hash} label={t("svc.pid")} value={service.pid ?? "—"} tone={service.pid ? undefined : "muted"} />
           <Tile
@@ -278,7 +277,7 @@ export function ServiceCard({
           />
         </div>
 
-        <div className="mt-4 flex flex-col gap-2.5">
+        <div className="mt-3.5 flex flex-1 flex-col justify-end gap-2">
           <ServiceActions service={service} action={action} onStart={onStart} onStop={onStop} />
           <div className="min-h-[16px]">
             <ActionFeedback action={action} pending={pending} />

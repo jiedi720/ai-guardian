@@ -1,4 +1,4 @@
-import { Cpu, Gauge, MemoryStick, PlugZap, Thermometer } from "lucide-react";
+import { Cpu, Gauge, MemoryStick, Thermometer } from "lucide-react";
 
 import { GpuMetricCard } from "@/components/dashboard/GpuMetricCard";
 import { GpuPanel } from "@/components/dashboard/GpuPanel";
@@ -9,60 +9,46 @@ import { AnimatedNumber } from "@/components/ui/animated-number";
 import { useDashboard } from "@/hooks/useDashboard";
 import { formatVram } from "@/lib/utils";
 
-/** 小节标题 */
+/** 小节标题（紧凑统一） */
 function SectionTitle({ title, hint }: { title: string; hint?: string }) {
   return (
-    <div className="mb-3 flex items-baseline justify-between">
-      <h2 className="text-[13px] font-semibold uppercase tracking-[0.14em] text-ink-2">
+    <div className="mb-2.5 flex items-baseline justify-between gap-3">
+      <h2 className="text-[11.5px] font-semibold uppercase tracking-[0.12em] text-ink-3">
         {title}
       </h2>
-      {hint && <span className="text-[11px] text-ink-3">{hint}</span>}
+      {hint && <span className="truncate text-[11px] text-ink-3 tabular">{hint}</span>}
     </div>
   );
 }
 
 /** Overview 默认首页：GPU 核心指标 / GPU 主面板 / AI Services / Recent Activity */
 export function Overview() {
-  const {
-    gpu,
-    serviceList,
-    actions,
-    settings,
-    startService,
-    stopService,
-    t,
-  } = useDashboard();
+  const { gpu, serviceList, actions, settings, startService, stopService, t } = useDashboard();
   const snap = gpu.snapshot;
   const animate = settings.animations;
   const loading = gpu.state === "initializing" && !snap;
-  const hasPower = snap?.powerW !== null && snap?.powerW !== undefined;
   const dash = "—";
 
   return (
     <>
       <PageHeader title={t("overview.title")} description={t("overview.desc")} />
 
-      <div className="space-y-6">
-        {/* 第一排：GPU 核心指标 */}
+      <div className="space-y-5">
+        {/* 第一排：GPU 核心指标（四项固定，高度统一 120px） */}
         <section>
           <SectionTitle
             title={t("overview.gpuMetrics")}
             hint={gpu.lastAttemptAt ? t("overview.lastSample", { time: gpu.lastAttemptAt }) : undefined}
           />
-          <div
-            className={`grid grid-cols-2 gap-3.5 ${
-              hasPower ? "lg:grid-cols-3 xl:grid-cols-5" : "lg:grid-cols-4"
-            }`}
-          >
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <GpuMetricCard
               icon={Cpu}
               label={t("metric.model")}
               delay={0}
               loading={loading}
+              valueClassName="break-words text-[14px] font-semibold leading-snug tracking-tight text-ink"
               value={
-                <span className="text-[15px] font-semibold leading-snug">
-                  {snap?.model ?? dash}
-                </span>
+                <span title={snap?.model}>{snap?.model ?? dash}</span>
               }
               sub={
                 snap
@@ -75,7 +61,7 @@ export function Overview() {
             <GpuMetricCard
               icon={Gauge}
               label={t("metric.util")}
-              delay={0.04}
+              delay={0.03}
               loading={loading}
               value={
                 snap ? (
@@ -89,7 +75,7 @@ export function Overview() {
             <GpuMetricCard
               icon={MemoryStick}
               label={t("metric.vram")}
-              delay={0.08}
+              delay={0.06}
               loading={loading}
               value={
                 snap ? (
@@ -103,7 +89,7 @@ export function Overview() {
             <GpuMetricCard
               icon={Thermometer}
               label={t("metric.temp")}
-              delay={0.12}
+              delay={0.09}
               loading={loading}
               value={
                 snap ? (
@@ -121,22 +107,10 @@ export function Overview() {
               }
               tone={snap && snap.tempC >= 85 ? "danger" : snap && snap.tempC >= 75 ? "warning" : "accent"}
             />
-            {hasPower && snap && snap.powerW !== null && (
-              <GpuMetricCard
-                icon={PlugZap}
-                label={t("metric.power")}
-                delay={0.16}
-                value={
-                  <AnimatedNumber value={snap.powerW} decimals={1} suffix=" W" animate={animate} />
-                }
-                sub={t("metric.sub.boardPower")}
-                tone="warning"
-              />
-            )}
           </div>
         </section>
 
-        {/* 第二排：GPU 主监控面板 */}
+        {/* 第二排：GPU 主监控面板（整合显存 / 利用率 / 温度 / 功耗 / 实时曲线） */}
         <section>
           <GpuPanel />
         </section>
@@ -144,13 +118,13 @@ export function Overview() {
         {/* 第三排：AI Services */}
         <section>
           <SectionTitle title={t("overview.aiServices")} hint={t("overview.aiHint")} />
-          <div className="grid gap-4 xl:grid-cols-2">
+          <div className="grid gap-3.5 xl:grid-cols-2">
             {serviceList.map((svc, i) => (
               <ServiceCard
                 key={svc.id}
                 service={svc}
                 action={actions[svc.id]}
-                delay={0.05 * i}
+                delay={0.04 * i}
                 onStart={() => void startService(svc.id)}
                 onStop={() => void stopService(svc.id)}
               />

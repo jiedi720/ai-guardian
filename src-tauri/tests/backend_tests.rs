@@ -351,6 +351,145 @@ fn service_id_whitelist() {
     }
 }
 
+/// Qwen 调用记录解析：从 llama-server 日志的 slot print_timing 三行还原每次调用，
+/// 最新在前，并按日志写入时间反推每条记录的墙上时间。
+#[test]
+fn qwen_call_log_parser() {
+    use ai_guardian_lib::services::parse_qwen_call_records;
+    let log = "\
+0.16.278.408 I srv  server_on_li: listening on http://0.0.0.0:8080
+0.31.843.409 I slot print_timing: id  0 | task 0 | prompt eval time =     530.12 ms /    27 tokens (   19.63 ms per token,    50.93 tokens per second)
+0.31.843.417 I slot print_timing: id  0 | task 0 |        eval time =      24.67 ms /     2 tokens (   12.34 ms per token,    40.54 tokens per second)
+0.31.843.418 I slot print_timing: id  0 | task 0 |       total time =     554.78 ms /    29 tokens
+0.31.843.448 I slot      release: id  0 | task 0 | stop processing: n_tokens = 28, truncated = 0
+0.51.000.100 I slot print_timing: id  0 | task 1 | prompt eval time =     100.00 ms /    10 tokens (   10.00 ms per token,   100.00 tokens per second)
+0.51.000.120 I slot print_timing: id  0 | task 1 |        eval time =      50.00 ms /     5 tokens (   10.00 ms per token,   100.00 tokens per second)
+0.51.000.130 I slot print_timing: id  0 | task 1 |       total time =     150.00 ms /    15 tokens
+";
+    let anchor = 1_700_000_000_000u64;
+    let records = parse_qwen_call_records(log, anchor);
+    assert_eq!(records.len(), 2);
+
+    // 最新一条在前
+    assert_eq!(records[0].prompt_tokens, 10);
+    assert_eq!(records[0].eval_tokens, 5);
+    assert_eq!(records[0].eval_tps, Some(100.0));
+    assert_eq!(records[0].total_tokens, 15);
+    assert_eq!(records[0].total_ms, 150.0);
+    assert_eq!(records[0].at_ms, Some(anchor));
+
+    // 较早一条：31.843s，与最后一条 51.000s 相差 19.157s
+    let expected_older = anchor - ((51.0f64 - 31.843) * 1000.0).round() as u64;
+    assert_eq!(records[1].prompt_tokens, 27);
+    assert_eq!(records[1].prompt_ms, 530.12);
+    assert_eq!(records[1].prompt_tps, Some(50.93));
+    assert_eq!(records[1].eval_tokens, 2);
+    assert_eq!(records[1].total_tokens, 29);
+    assert_eq!(records[1].total_ms, 554.78);
+    assert_eq!(records[1].at_ms, Some(expected_older));
+
+    // 非调用日志（启动信息等）不产生记录
+    assert!(
+        parse_qwen_call_records("0.16.278.408 I srv server_on_li: listening", anchor).is_empty()
+    );
+}
+
+/// Qwen 调用记录与提示词文件配对：按任务耗时窗口匹配，超长提示词截断。
+#[test]
+fn qwen_call_prompt_matching() {
+    use ai_guardian_lib::services::build_qwen_call_records;
+    let log = "\
+0.31.843.409 I slot print_timing: id  0 | task 0 | prompt eval time =     530.12 ms /    27 tokens (   19.63 ms per token,    50.93 tokens per second)
+0.31.843.417 I slot print_timing: id  0 | task 0 |        eval time =      24.67 ms /     2 tokens (   12.34 ms per token,    40.54 tokens per second)
+0.31.843.418 I slot print_timing: id  0 | task 0 |       total time =     554.78 ms /    29 tokens
+0.51.000.130 I slot print_timing: id  0 | task 1 | prompt eval time =     100.00 ms /    10 tokens (   10.00 ms per token,   100.00 tokens per second)
+0.51.000.140 I slot print_timing: id  0 | task 1 |        eval time =      50.00 ms /     5 tokens (   10.00 ms per token,   100.00 tokens per second)
+0.51.000.150 I slot print_timing: id  0 | task 1 |       total time =     150.00 ms /    15 tokens
+";
+    // 第 1 次任务在 31.289s 启动（31.843 - 0.555），第 2 次在 50.850s 启动（51.000 - 0.150）
+    let long_prompt = "长".repeat(1500);
+    let prompts = vec![
+        (31_280u64, "PROMPT_ONE".to_string()),
+        (50_850u64, long_prompt.clone()),
+    ];
+    let anchor = 1_700_000_000_000u64;
+    let records = build_qwen_call_records(log, anchor, &prompts);
+    assert_eq!(records.len(), 2);
+    // 最新一条配对第二个提示词，并被截断到 1200 字符
+    assert_eq!(
+        records[0].prompt.as_deref().map(|s| s.chars().count()),
+        Some(1200)
+    );
+    assert!(records[0].prompt_truncated);
+    // 较早一条配对第一个提示词，未截断
+    assert_eq!(records[1].prompt.as_deref(), Some("PROMPT_ONE"));
+    assert!(!records[1].prompt_truncated);
+    // 没有任何提示词文件时不配对
+    let plain = build_qwen_call_records(log, anchor, &[]);
+    assert!(plain
+        .iter()
+        .all(|r| r.prompt.is_none() && !r.prompt_truncated));
+}
+
+/// ComfyUI `/history` 解析：状态、耗时、输出数量、节点列表、文本提示词与错误信息。
+#[test]
+fn comfy_history_parser() {
+    use ai_guardian_lib::services::parse_comfy_history;
+    let json = r#"{
+      "pid-1": {
+        "prompt": [1, "pid-1", {
+          "1": {"class_type": "CLIPTextEncode", "inputs": {"text": "一只猫在草地上奔跑", "clip": ["3", 0]}, "_meta": {"title": "正向提示词"}},
+          "2": {"class_type": "CLIPTextEncode", "inputs": {"text": "模糊, 低质量"}, "_meta": {"title": "负向提示词"}},
+          "3": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "h3.safetensors"}},
+          "4": {"class_type": "SaveImage", "inputs": {"filename_prefix": "h3"}}
+        }, {"client_id": "web", "create_time": 1700000000000}, ["4"]],
+        "outputs": {"4": {"images": [{"filename": "a.png"}, {"filename": "b.png"}], "animated": [true, false]}},
+        "status": {"status_str": "success", "completed": true, "messages": [
+          ["execution_start", {"prompt_id": "pid-1", "timestamp": 1700000001000}],
+          ["execution_success", {"prompt_id": "pid-1", "timestamp": 1700000012500}]
+        ]}
+      },
+      "pid-2": {
+        "prompt": [2, "pid-2", {"1": {"class_type": "KSampler", "inputs": {"steps": 20}}}, {"create_time": 1700000100000}, []],
+        "outputs": {},
+        "status": {"status_str": "error", "completed": false, "messages": [
+          ["execution_start", {"prompt_id": "pid-2", "timestamp": 1700000101000}],
+          ["execution_error", {"prompt_id": "pid-2", "node_type": "KSampler", "exception_message": "CUDA out of memory", "timestamp": 1700000102500}]
+        ]}
+      }
+    }"#;
+    let records = parse_comfy_history(json);
+    assert_eq!(records.len(), 2);
+    // 最新在前：失败的 pid-2
+    assert_eq!(records[0].id, "pid-2");
+    assert_eq!(records[0].status, "error");
+    assert_eq!(records[0].at_ms, Some(1_700_000_101_000));
+    assert_eq!(records[0].duration_ms, Some(1500));
+    assert_eq!(records[0].outputs_count, 0);
+    assert!(records[0]
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("CUDA out of memory"));
+    assert!(records[0].error.as_deref().unwrap().contains("KSampler"));
+    // 较早的成功记录 pid-1
+    assert_eq!(records[1].id, "pid-1");
+    assert_eq!(records[1].status, "success");
+    assert_eq!(records[1].at_ms, Some(1_700_000_001_000));
+    assert_eq!(records[1].duration_ms, Some(11_500));
+    assert_eq!(records[1].outputs_count, 2);
+    assert_eq!(records[1].node_count, 4);
+    assert_eq!(records[1].nodes[0], "正向提示词 (CLIPTextEncode)");
+    assert_eq!(records[1].nodes[2], "CheckpointLoaderSimple");
+    let prompt = records[1].prompt.as_deref().unwrap();
+    assert!(prompt.contains("[正向提示词 (CLIPTextEncode)]\n一只猫在草地上奔跑"));
+    assert!(prompt.contains("[负向提示词 (CLIPTextEncode)]\n模糊, 低质量"));
+    assert!(!records[1].prompt_truncated);
+    // 空对象 / 非法 JSON 不产生记录
+    assert!(parse_comfy_history("{}").is_empty());
+    assert!(parse_comfy_history("not json").is_empty());
+}
+
 /// 活动日志：上限 500 条、新→旧排序、可清空。
 #[test]
 fn activity_log_cap_order_and_clear() {
@@ -419,10 +558,198 @@ fn busy_flag_and_json_contract() {
     assert_eq!(v["settings"]["probeIntervalMs"], 2000);
     assert_eq!(v["settings"]["theme"], "dark");
     assert_eq!(v["settings"]["animations"], true);
+    assert_eq!(v["settings"]["remoteEnabled"], false);
+    assert_eq!(v["settings"]["remotePort"], 18790);
+    assert_eq!(v["settings"]["comfyStableMode"], false);
     assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
 
     // 错误格式契约
     let err = serde_json::to_value(parse_service_key("bad").unwrap_err()).unwrap();
     assert_eq!(err["code"], "INVALID_SERVICE");
     assert!(err["message"].as_str().unwrap().contains("bad"));
+}
+
+/// 远程控制设置：默认关闭、端口范围校验、开启时自动生成合法令牌、已有令牌保持不变，
+/// 且旧版本 settings.json 缺少远程字段时能正常反序列化为默认值。
+#[test]
+fn remote_settings_validation() {
+    let def = Settings::default();
+    assert!(!def.remote_enabled);
+    assert_eq!(def.remote_port, 18790);
+    assert!(def.remote_token.is_empty());
+
+    // 开启远程控制且令牌为空：自动生成 32 位十六进制令牌
+    let enabled = Settings {
+        remote_enabled: true,
+        ..Settings::default()
+    }
+    .validate()
+    .unwrap();
+    assert_eq!(enabled.remote_token.len(), 32);
+    assert!(enabled.remote_token.chars().all(|c| c.is_ascii_hexdigit()));
+    // 再次校验时保留已有合法令牌（不会每次变化）
+    let again = enabled.clone().validate().unwrap();
+    assert_eq!(again.remote_token, enabled.remote_token);
+
+    // 非法令牌在开启时被替换为新的合法令牌
+    let bad_token = Settings {
+        remote_enabled: true,
+        remote_token: "short".into(),
+        ..Settings::default()
+    }
+    .validate()
+    .unwrap();
+    assert_eq!(bad_token.remote_token.len(), 32);
+    assert!(is_valid_remote_token(&bad_token.remote_token));
+
+    // 端口越界被拒绝
+    for bad_port in [0u16, 80, 1023, 65535] {
+        let res = Settings {
+            remote_port: bad_port,
+            ..Settings::default()
+        }
+        .validate();
+        if bad_port == 65535 {
+            assert!(res.is_ok(), "65535 应为合法端口");
+        } else {
+            assert_eq!(res.unwrap_err().code, "INVALID_SETTINGS");
+        }
+    }
+
+    // 旧版 settings.json（缺少远程字段）反序列化为默认值
+    let old = r#"{"autoRefresh":true,"gpuIntervalMs":2000,"probeIntervalMs":2000,"theme":"dark","animations":true,"language":"zh"}"#;
+    let parsed: Settings = serde_json::from_str(old).unwrap();
+    assert!(!parsed.remote_enabled);
+    assert_eq!(parsed.remote_port, 18790);
+    assert!(parsed.remote_token.is_empty());
+
+    // 序列化字段名与前端 TypeScript 类型一致（camelCase）
+    let v = serde_json::to_value(&enabled).unwrap();
+    assert_eq!(v["remoteEnabled"], true);
+    assert_eq!(v["remotePort"], 18790);
+    assert!(v["remoteToken"].as_str().unwrap().len() == 32);
+}
+
+/// ComfyUI 稳定模式：默认关闭，启动参数与 Sage 启动器一致；开启后追加 --disable-dynamic-vram，
+/// 且 MonitorState 创建时会把设置同步给服务管理器（下一次启动生效）。
+#[test]
+fn comfy_stable_mode_launch_args() {
+    assert!(!Settings::default().comfy_stable_mode);
+
+    let mgr = ServiceManager::new();
+    assert!(!mgr.comfy_stable_mode());
+    let base = mgr.comfy_launch_args();
+    assert_eq!(
+        base,
+        vec![
+            "--listen",
+            "127.0.0.1",
+            "--port",
+            "8188",
+            "--use-sage-attention"
+        ]
+    );
+
+    mgr.set_comfy_stable_mode(true);
+    assert!(mgr.comfy_stable_mode());
+    let stable = mgr.comfy_launch_args();
+    assert_eq!(
+        stable.last().map(String::as_str),
+        Some("--disable-dynamic-vram")
+    );
+    assert!(stable.contains(&"--use-sage-attention".to_string()));
+
+    // 序列化字段名为 camelCase，旧版 settings.json 缺字段时默认关闭
+    let v = serde_json::to_value(Settings {
+        comfy_stable_mode: true,
+        ..Settings::default()
+    })
+    .unwrap();
+    assert_eq!(v["comfyStableMode"], true);
+    let old = r#"{"autoRefresh":true,"gpuIntervalMs":2000,"probeIntervalMs":2000,"theme":"dark","animations":true,"language":"zh"}"#;
+    let parsed: Settings = serde_json::from_str(old).unwrap();
+    assert!(!parsed.comfy_stable_mode);
+
+    // 状态中心创建时把稳定模式同步给服务管理器
+    let shared = Arc::new(ServiceManager::new());
+    let state = MonitorState::new(
+        Arc::clone(&shared),
+        Settings {
+            comfy_stable_mode: true,
+            ..Settings::default()
+        },
+    );
+    assert!(shared.comfy_stable_mode());
+    assert!(state.settings().comfy_stable_mode);
+}
+
+/// 远程控制辅助函数：访问令牌校验、访问地址拼接、查询参数解析。
+#[test]
+fn remote_auth_and_url_helpers() {
+    use ai_guardian_lib::remote::{access_url, is_authorized, query_param};
+    let token = "0123456789abcdef0123456789abcdef";
+    assert!(is_authorized(Some(token), token));
+    assert!(!is_authorized(
+        Some("0123456789abcdef0123456789abcdee"),
+        token
+    ));
+    assert!(!is_authorized(Some("wrong"), token));
+    assert!(!is_authorized(None, token));
+    // 期望令牌为空时一律拒绝，避免未生成令牌时被空令牌绕过
+    assert!(!is_authorized(Some(""), ""));
+    assert!(!is_authorized(None, ""));
+
+    assert_eq!(
+        access_url("100.99.61.111", 18790, token),
+        format!("http://100.99.61.111:18790/?token={token}")
+    );
+
+    assert_eq!(
+        query_param("foo=1&token=abc123&bar=2", "token").as_deref(),
+        Some("abc123")
+    );
+    assert_eq!(query_param("foo=1&token=", "token"), None);
+    assert_eq!(query_param("foo=1", "token"), None);
+    assert_eq!(query_param("", "token"), None);
+}
+
+/// ComfyUI TCP 转发：客户端连接经 `pipe_comfy` 转发到上游回显服务后，数据能原样往返。
+#[test]
+fn comfy_tunnel_forwards_bytes() {
+    use ai_guardian_lib::remote::pipe_comfy;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    // 上游回显服务（模拟 ComfyUI 的 127.0.0.1:8188）
+    let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+    let upstream_port = upstream.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((mut s, _)) = upstream.accept() {
+            let mut buf = [0u8; 64];
+            if let Ok(n) = s.read(&mut buf) {
+                let _ = s.write_all(&buf[..n]);
+            }
+        }
+    });
+
+    // 模拟「浏览器 ↔ 转发端口」这一侧的连接对
+    let front = TcpListener::bind("127.0.0.1:0").unwrap();
+    let front_port = front.local_addr().unwrap().port();
+    let mut browser = TcpStream::connect(("127.0.0.1", front_port)).unwrap();
+    let (tunnel_side, _) = front.accept().unwrap();
+    std::thread::spawn(move || pipe_comfy(tunnel_side, upstream_port));
+
+    browser
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    browser
+        .write_all(b"GET /system_stats HTTP/1.1\r\n\r\n")
+        .unwrap();
+    let mut buf = [0u8; 64];
+    let n = browser.read(&mut buf).unwrap();
+    assert_eq!(&buf[..n], b"GET /system_stats HTTP/1.1\r\n\r\n");
+
+    // 关闭浏览器侧连接，转发线程随之上行结束
+    drop(browser);
 }

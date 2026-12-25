@@ -1,0 +1,610 @@
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { motion } from "motion/react";
+import { ChevronRight, FileText, ScrollText, Workflow } from "lucide-react";
+
+import { PageHeader } from "@/components/layout/PageHeader";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useDashboard } from "@/hooks/useDashboard";
+import { getComfyCallLogs, getQwenCallLogs, openServiceLog } from "@/lib/tauri";
+import { cn, formatClock, normalizeError } from "@/lib/utils";
+import type { ComfyCallLogsDto, ComfyCallRecord, QwenCallLogsDto, QwenCallRecord } from "@/types";
+
+/** 调用记录轮询间隔（毫秒） */
+const POLL_INTERVAL_MS = 3000;
+
+/** 毫秒耗时 → 紧凑文本（小于 1 秒显示 ms，否则显示 s） */
+function formatMs(ms: number): string {
+  if (!Number.isFinite(ms)) return "—";
+  if (ms >= 1000) return `${(ms / 1000).toFixed(2)} s`;
+  return `${Math.round(ms)} ms`;
+}
+
+/** token/s → 文本，缺失时显示破折号 */
+function formatTps(tps: number | null): string {
+  return tps == null ? "—" : `${tps.toFixed(1)} tok/s`;
+}
+
+/** 生成一条 Qwen 记录的稳定 key（轮询刷新时新记录插到最前，索引会变，需用内容特征定位） */
+function qwenRowKey(r: QwenCallRecord): string {
+  return `${r.atMs ?? "na"}-${r.totalTokens}-${Math.round(r.totalMs)}`;
+}
+
+/** ComfyUI 执行状态 → Badge 色调 */
+function comfyStatusTone(status: string): "success" | "danger" | "warning" | "muted" {
+  switch (status) {
+    case "success":
+      return "success";
+    case "error":
+      return "danger";
+    case "interrupted":
+      return "warning";
+    default:
+      return "muted";
+  }
+}
+
+/** ComfyUI 执行状态 → i18n 键（未知状态回退为 unknown） */
+function comfyStatusKey(status: string): string {
+  return status === "success" || status === "error" || status === "interrupted"
+    ? `comfy.status.${status}`
+    : "comfy.status.unknown";
+}
+
+/** 概览条中的单个统计格 */
+function StatCell({ label, value, hint }: { label: string; value: string; hint: string }) {
+  return (
+    <div className="min-w-0 flex-1 px-4 py-3">
+      <p className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-3">{label}</p>
+      <p className="mt-1 truncate font-mono text-[17px] font-semibold text-ink tabular">{value}</p>
+      <p className="mt-0.5 truncate text-[11px] text-ink-3">{hint}</p>
+    </div>
+  );
+}
+
+/** 可展开行左侧的箭头占位（无详情时保持缩进对齐） */
+function ExpandChevron({ open, canExpand }: { open: boolean; canExpand: boolean }) {
+  if (!canExpand) return <span className="inline-block size-3.5 shrink-0" />;
+  return (
+    <ChevronRight
+      className={cn(
+        "size-3.5 shrink-0 text-ink-3 transition-transform duration-150",
+        open && "rotate-90",
+      )}
+    />
+  );
+}
+
+/** 底部数据来源说明条 */
+function SourceFoot({ text }: { text: string }) {
+  return (
+    <div className="border-t border-[var(--divider)] px-4 py-2.5">
+      <p className="truncate font-mono text-[11px] text-ink-3" title={text}>
+        {text}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * 调用记录页面：顶部切换 Qwen4 大模型 / ComfyUI 工作流，
+ * 两个面板各自每 3 秒轮询刷新真实调用记录。
+ */
+export function QwenCalls() {
+  const { t } = useDashboard();
+  const [tab, setTab] = useState<"qwen" | "comfy">("qwen");
+  const tabs: Array<{ key: "qwen" | "comfy"; labelKey: string }> = [
+    { key: "qwen", labelKey: "calls.tab.qwen" },
+    { key: "comfy", labelKey: "calls.tab.comfy" },
+  ];
+
+  return (
+    <>
+      <PageHeader
+        title={t("calls.title")}
+        description={t("calls.desc")}
+        actions={
+          <Button
+            variant="outline"
+            size="sm"
+            title={t("calls.openLogTitle")}
+            onClick={() => void openServiceLog(tab === "qwen" ? "qwen4" : "comfyui").catch(() => {})}
+          >
+            <FileText className="size-3.5" />
+            {t("calls.openLog")}
+          </Button>
+        }
+      />
+
+      <div className="space-y-3">
+        {/* 服务切换（Qwen4 / ComfyUI） */}
+        <div className="surface-2 inline-flex rounded-[10px] p-0.5">
+          {tabs.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => setTab(item.key)}
+              className={cn(
+                "relative rounded-[8px] px-3.5 py-1.5 text-[12px] font-semibold tracking-wide transition-colors",
+                tab === item.key ? "text-[#0b1020]" : "text-ink-2 hover:text-ink",
+              )}
+            >
+              {tab === item.key && (
+                <motion.span
+                  layoutId="calls-tab-pill"
+                  className="absolute inset-0 rounded-[8px] bg-[var(--accent)]"
+                  transition={{ type: "spring", stiffness: 420, damping: 34 }}
+                />
+              )}
+              <span className="relative z-10">{t(item.labelKey)}</span>
+            </button>
+          ))}
+        </div>
+
+        {tab === "qwen" ? <QwenPanel /> : <ComfyPanel />}
+      </div>
+    </>
+  );
+}
+
+/**
+ * Qwen4 面板：解析 llama-server 运行日志中的 slot print_timing 记录，
+ * 展示每次请求的提示词 / 生成 token 数、耗时与速度，点击行可展开完整提示词。
+ */
+function QwenPanel() {
+  const { t } = useDashboard();
+  const [data, setData] = useState<QwenCallLogsDto | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  // 已展开提示词的记录 key 集合
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  // 组件是否仍挂载（避免卸载后异步 setState）
+  const aliveRef = useRef(true);
+
+  /** 拉取调用记录；首次加载失败才展示错误，轮询失败保留上次数据 */
+  const load = useCallback(async (initial: boolean) => {
+    try {
+      const next = await getQwenCallLogs();
+      if (!aliveRef.current) return;
+      setData(next);
+      setError(null);
+    } catch (err) {
+      if (!aliveRef.current) return;
+      if (initial) setError(normalizeError(err).message);
+    } finally {
+      if (aliveRef.current && initial) setLoading(false);
+    }
+  }, []);
+
+  // 挂载时立即加载，之后每 3 秒轮询一次
+  useEffect(() => {
+    aliveRef.current = true;
+    void load(true);
+    const timer = window.setInterval(() => void load(false), POLL_INTERVAL_MS);
+    return () => {
+      aliveRef.current = false;
+      window.clearInterval(timer);
+    };
+  }, [load]);
+
+  const records = data?.records ?? [];
+  const latest = records[0] ?? null;
+
+  /** 切换某条记录的提示词展开 / 收起状态 */
+  const togglePrompt = (key: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  return (
+    <div className="space-y-3">
+      {/* 概览条：累计调用 / 最近调用 / 最近生成速度 / 日志更新时间 */}
+      <motion.div
+        initial={{ opacity: 0, y: 4 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.2 }}
+      >
+        <Card subtle className="flex flex-wrap divide-x divide-[var(--divider)] sm:flex-nowrap">
+          <StatCell
+            label={t("calls.stat.total")}
+            value={String(records.length)}
+            hint={t("calls.stat.totalHint")}
+          />
+          <StatCell
+            label={t("calls.stat.last")}
+            value={latest?.atMs != null ? formatClock(latest.atMs) : "—"}
+            hint={t("calls.stat.lastHint")}
+          />
+          <StatCell
+            label={t("calls.stat.speed")}
+            value={formatTps(latest?.evalTps ?? null)}
+            hint={t("calls.stat.speedHint")}
+          />
+          <StatCell
+            label={t("calls.stat.updated")}
+            value={data?.updatedAtMs != null ? formatClock(data.updatedAtMs) : "—"}
+            hint={t("calls.stat.updatedHint")}
+          />
+        </Card>
+      </motion.div>
+
+      {/* 调用记录列表 */}
+      <Card className="overflow-hidden">
+        {loading ? (
+          <div className="space-y-2.5 p-4">
+            {Array.from({ length: 7 }).map((_, i) => (
+              <Skeleton key={i} className="h-6 w-full" />
+            ))}
+          </div>
+        ) : error ? (
+          <div className="p-6 text-center text-sm text-[var(--danger)]">
+            {t("calls.loadError", { error })}
+          </div>
+        ) : records.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-2 py-14 text-ink-3">
+            <ScrollText className="size-6 opacity-60" />
+            <span className="text-[13px] text-ink-2">{t("calls.empty")}</span>
+            <span className="max-w-md text-center text-[11.5px] leading-relaxed">
+              {t("calls.emptyHint")}
+            </span>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-[12px]">
+              <thead>
+                <tr className="border-b border-[var(--divider)] text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-3">
+                  <th className="whitespace-nowrap px-4 py-2 text-left font-semibold">
+                    {t("calls.col.time")}
+                  </th>
+                  <th className="whitespace-nowrap px-3 py-2 text-right font-semibold">
+                    {t("calls.col.prompt")}
+                  </th>
+                  <th className="whitespace-nowrap px-3 py-2 text-right font-semibold">
+                    {t("calls.col.prefill")}
+                  </th>
+                  <th className="whitespace-nowrap px-3 py-2 text-right font-semibold">
+                    {t("calls.col.gen")}
+                  </th>
+                  <th className="whitespace-nowrap px-3 py-2 text-right font-semibold">
+                    {t("calls.col.genTime")}
+                  </th>
+                  <th className="whitespace-nowrap px-3 py-2 text-right font-semibold">
+                    {t("calls.col.speed")}
+                  </th>
+                  <th className="whitespace-nowrap px-4 py-2 text-right font-semibold">
+                    {t("calls.col.total")}
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--divider)]">
+                {records.map((r) => {
+                  const key = qwenRowKey(r);
+                  const canExpand = r.prompt != null;
+                  const isOpen = canExpand && expanded.has(key);
+                  return (
+                    <Fragment key={key}>
+                      <tr
+                        className={cn(
+                          "transition-colors hover:bg-[var(--surface-secondary)]",
+                          canExpand && "cursor-pointer",
+                        )}
+                        onClick={canExpand ? () => togglePrompt(key) : undefined}
+                        title={
+                          canExpand
+                            ? isOpen
+                              ? t("calls.hidePrompt")
+                              : t("calls.showPrompt")
+                            : undefined
+                        }
+                      >
+                        <td className="whitespace-nowrap px-4 py-2 font-mono text-ink-2 tabular">
+                          <span className="inline-flex items-center gap-1.5">
+                            <ExpandChevron open={isOpen} canExpand={canExpand} />
+                            {r.atMs != null ? formatClock(r.atMs) : "—"}
+                          </span>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-ink-2 tabular">
+                          {t("calls.tok", { n: r.promptTokens })}
+                        </td>
+                        <td
+                          className="whitespace-nowrap px-3 py-2 text-right font-mono text-ink-2 tabular"
+                          title={formatTps(r.promptTps)}
+                        >
+                          {formatMs(r.promptMs)}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-ink-2 tabular">
+                          {t("calls.tok", { n: r.evalTokens })}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-ink-2 tabular">
+                          {formatMs(r.evalMs)}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-[var(--accent)] tabular">
+                          {formatTps(r.evalTps)}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-2 text-right font-mono font-medium text-ink tabular">
+                          {formatMs(r.totalMs)}
+                        </td>
+                      </tr>
+                      {isOpen && (
+                        <tr className="bg-[var(--surface-secondary)]">
+                          <td colSpan={7} className="px-4 pb-3 pt-0">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-3">
+                                {t("calls.promptLabel")}
+                              </span>
+                              {r.promptTruncated && (
+                                <span className="text-[11px] text-[var(--warning)]">
+                                  {t("calls.promptTruncated")}
+                                </span>
+                              )}
+                            </div>
+                            <pre className="mt-1.5 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[var(--surface-tertiary)] px-3 py-2.5 font-mono text-[11.5px] leading-relaxed text-ink-2">
+                              {r.prompt}
+                            </pre>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* 底部说明：数据来源路径与刷新频率 */}
+        {data?.logPath && !loading && !error && (
+          <SourceFoot text={t("calls.foot", { path: data.logPath })} />
+        )}
+      </Card>
+    </div>
+  );
+}
+
+/**
+ * ComfyUI 面板：轮询后端 get_comfy_call_logs（来自 ComfyUI /history 与本地缓存），
+ * 展示每次工作流执行的时间、状态、耗时、输出数、节点数，点击行可展开提示词 / 节点流程 / 错误。
+ */
+function ComfyPanel() {
+  const { t } = useDashboard();
+  const [data, setData] = useState<ComfyCallLogsDto | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  // 已展开详情的记录 id 集合
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const aliveRef = useRef(true);
+
+  /** 拉取 ComfyUI 生成记录；首次加载失败才展示错误，轮询失败保留上次数据 */
+  const load = useCallback(async (initial: boolean) => {
+    try {
+      const next = await getComfyCallLogs();
+      if (!aliveRef.current) return;
+      setData(next);
+      setError(null);
+    } catch (err) {
+      if (!aliveRef.current) return;
+      if (initial) setError(normalizeError(err).message);
+    } finally {
+      if (aliveRef.current && initial) setLoading(false);
+    }
+  }, []);
+
+  // 挂载时立即加载，之后每 3 秒轮询一次
+  useEffect(() => {
+    aliveRef.current = true;
+    void load(true);
+    const timer = window.setInterval(() => void load(false), POLL_INTERVAL_MS);
+    return () => {
+      aliveRef.current = false;
+      window.clearInterval(timer);
+    };
+  }, [load]);
+
+  const records = data?.records ?? [];
+  const latest = records[0] ?? null;
+
+  /** 切换某条记录详情的展开 / 收起状态 */
+  const toggleDetail = (id: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  /** 一条记录是否有可展开的详情（提示词 / 节点流程 / 错误信息） */
+  const canExpand = (r: ComfyCallRecord) => r.prompt != null || r.nodes.length > 0 || r.error != null;
+
+  return (
+    <div className="space-y-3">
+      {/* 概览条：已记录生成 / 最近生成 / 最近耗时 / ComfyUI 状态 */}
+      <motion.div
+        initial={{ opacity: 0, y: 4 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.2 }}
+      >
+        <Card subtle className="flex flex-wrap divide-x divide-[var(--divider)] sm:flex-nowrap">
+          <StatCell
+            label={t("comfy.stat.total")}
+            value={String(records.length)}
+            hint={t("comfy.stat.totalHint")}
+          />
+          <StatCell
+            label={t("comfy.stat.last")}
+            value={latest?.atMs != null ? formatClock(latest.atMs) : "—"}
+            hint={t("comfy.stat.lastHint")}
+          />
+          <StatCell
+            label={t("comfy.stat.duration")}
+            value={latest?.durationMs != null ? formatMs(latest.durationMs) : "—"}
+            hint={t("comfy.stat.durationHint")}
+          />
+          <StatCell
+            label={t("comfy.stat.server")}
+            value={data ? t(data.running ? "comfy.state.running" : "comfy.state.stopped") : "—"}
+            hint={t("comfy.stat.serverHint")}
+          />
+        </Card>
+      </motion.div>
+
+      {/* 生成记录列表 */}
+      <Card className="overflow-hidden">
+        {loading ? (
+          <div className="space-y-2.5 p-4">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <Skeleton key={i} className="h-6 w-full" />
+            ))}
+          </div>
+        ) : error ? (
+          <div className="p-6 text-center text-sm text-[var(--danger)]">
+            {t("comfy.loadError", { error })}
+          </div>
+        ) : records.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-2 py-14 text-ink-3">
+            <Workflow className="size-6 opacity-60" />
+            <span className="text-[13px] text-ink-2">{t("comfy.empty")}</span>
+            <span className="max-w-md text-center text-[11.5px] leading-relaxed">
+              {t("comfy.emptyHint")}
+            </span>
+            {data && !data.running && (
+              <span className="max-w-md text-center text-[11.5px] leading-relaxed text-[var(--warning)]">
+                {t("comfy.notRunningHint")}
+              </span>
+            )}
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-[12px]">
+              <thead>
+                <tr className="border-b border-[var(--divider)] text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-3">
+                  <th className="whitespace-nowrap px-4 py-2 text-left font-semibold">
+                    {t("comfy.col.time")}
+                  </th>
+                  <th className="whitespace-nowrap px-3 py-2 text-left font-semibold">
+                    {t("comfy.col.status")}
+                  </th>
+                  <th className="whitespace-nowrap px-3 py-2 text-right font-semibold">
+                    {t("comfy.col.duration")}
+                  </th>
+                  <th className="whitespace-nowrap px-3 py-2 text-right font-semibold">
+                    {t("comfy.col.outputs")}
+                  </th>
+                  <th className="whitespace-nowrap px-4 py-2 text-right font-semibold">
+                    {t("comfy.col.nodes")}
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--divider)]">
+                {records.map((r) => {
+                  const expandable = canExpand(r);
+                  const isOpen = expandable && expanded.has(r.id);
+                  return (
+                    <Fragment key={r.id}>
+                      <tr
+                        className={cn(
+                          "transition-colors hover:bg-[var(--surface-secondary)]",
+                          expandable && "cursor-pointer",
+                        )}
+                        onClick={expandable ? () => toggleDetail(r.id) : undefined}
+                        title={
+                          expandable
+                            ? isOpen
+                              ? t("comfy.hideDetail")
+                              : t("comfy.showDetail")
+                            : undefined
+                        }
+                      >
+                        <td className="whitespace-nowrap px-4 py-2 font-mono text-ink-2 tabular">
+                          <span className="inline-flex items-center gap-1.5">
+                            <ExpandChevron open={isOpen} canExpand={expandable} />
+                            {r.atMs != null ? formatClock(r.atMs) : "—"}
+                          </span>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2">
+                          <Badge
+                            tone={comfyStatusTone(r.status)}
+                            className="px-1.5 py-0.5 text-[10px]"
+                          >
+                            {t(comfyStatusKey(r.status))}
+                          </Badge>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-ink-2 tabular">
+                          {r.durationMs != null ? formatMs(r.durationMs) : "—"}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-ink-2 tabular">
+                          {r.outputsCount}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-2 text-right font-mono text-ink-2 tabular">
+                          {r.nodeCount}
+                        </td>
+                      </tr>
+                      {isOpen && (
+                        <tr className="bg-[var(--surface-secondary)]">
+                          <td colSpan={5} className="space-y-2.5 px-4 pb-3 pt-0">
+                            {r.error != null && (
+                              <div>
+                                <p className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--danger)]">
+                                  {t("comfy.errorLabel")}
+                                </p>
+                                <p className="mt-1 whitespace-pre-wrap break-words rounded-lg bg-[var(--danger-soft)] px-3 py-2 font-mono text-[11.5px] leading-relaxed text-[var(--danger)]">
+                                  {r.error}
+                                </p>
+                              </div>
+                            )}
+                            <div>
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-3">
+                                  {t("comfy.promptLabel")}
+                                </span>
+                                {r.promptTruncated && (
+                                  <span className="text-[11px] text-[var(--warning)]">
+                                    {t("comfy.promptTruncated")}
+                                  </span>
+                                )}
+                              </div>
+                              {r.prompt != null ? (
+                                <pre className="mt-1.5 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[var(--surface-tertiary)] px-3 py-2.5 font-mono text-[11.5px] leading-relaxed text-ink-2">
+                                  {r.prompt}
+                                </pre>
+                              ) : (
+                                <p className="mt-1 text-[11.5px] text-ink-3">
+                                  {t("comfy.noPrompt")}
+                                </p>
+                              )}
+                            </div>
+                            {r.nodes.length > 0 && (
+                              <div>
+                                <p className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-3">
+                                  {t("comfy.nodesLabel")}
+                                </p>
+                                <p className="mt-1 break-words text-[11.5px] leading-relaxed text-ink-2">
+                                  {r.nodes.join(" → ")}
+                                </p>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* 底部说明：数据来源与刷新频率 */}
+        {data?.logPath && !loading && !error && (
+          <SourceFoot text={t("comfy.foot", { path: data.logPath })} />
+        )}
+      </Card>
+    </div>
+  );
+}

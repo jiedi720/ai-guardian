@@ -1,7 +1,18 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "最小权限：仅核心窗口/事件能力、窗口状态持久化与标题栏主题同步；不开放 shell、fs、process 等插件权限",
+  "description": "最小权限：仅核心窗口/事件能力、无边框窗口拖动/缩放/窗口控制与主题同步；不开放 shell、fs、process 等插件权限",
   "windows": ["main"],
-  "permissions": ["core:default", "core:window:allow-set-theme", "window-state:default"]
+  "permissions": [
+    "core:default",
+    "core:window:allow-set-theme",
+    "core:window:allow-start-dragging",
+    "core:window:allow-start-resize-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-maximize",
+    "core:window:allow-unmaximize",
+    "core:window:allow-close",
+    "core:window:allow-is-maximized"
+  ]
 }

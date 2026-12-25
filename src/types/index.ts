@@ -107,6 +107,26 @@ export interface Settings {
   theme: ThemeMode;
   animations: boolean;
   language: Language;
+  /** 远程控制模式开关（Tailscale 内浏览器控制，默认关闭） */
+  remoteEnabled: boolean;
+  /** 远程控制网页监听端口（1024-65535，默认 18790） */
+  remotePort: number;
+  /** 远程控制访问令牌（开启时由后端自动生成） */
+  remoteToken: string;
+  /** ComfyUI 稳定模式：启动时追加 --disable-dynamic-vram（默认关闭） */
+  comfyStableMode: boolean;
+}
+
+/** `get_remote_status` 返回：远程控制服务运行状态与访问地址 */
+export interface RemoteStatusDto {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  bindIp: string | null;
+  tailscaleIp: string | null;
+  url: string | null;
+  token: string;
+  error: string | null;
 }
 
 export interface DashboardSnapshot {
@@ -134,4 +154,69 @@ export interface ServiceActionState {
   pending: "start" | "stop" | null;
   message: string | null;
   error: string | null;
+}
+
+/** 单次 Qwen4（llama-server）请求的调用记录（解析自运行日志的 slot print_timing 行） */
+export interface QwenCallRecord {
+  /** 估算的调用时间（毫秒时间戳，由日志写入时间反推） */
+  atMs: number | null;
+  /** 提示词（prefill）token 数 */
+  promptTokens: number;
+  /** 提示词处理耗时（毫秒，约等于首 token 延迟） */
+  promptMs: number;
+  /** 提示词处理速度（token/s） */
+  promptTps: number | null;
+  /** 生成 token 数 */
+  evalTokens: number;
+  /** 生成耗时（毫秒） */
+  evalMs: number;
+  /** 生成速度（token/s） */
+  evalTps: number | null;
+  /** 总 token 数 */
+  totalTokens: number;
+  /** 总耗时（毫秒） */
+  totalMs: number;
+  /** 本次请求发送给模型的完整提示词（已应用聊天模板；null 表示未记录到） */
+  prompt: string | null;
+  /** 提示词是否因过长被截断（完整内容见日志旁的 prompts 目录） */
+  promptTruncated: boolean;
+}
+
+/** `get_qwen_call_logs` 返回：日志路径、最后写入时间与调用记录（最新在前，最多 200 条） */
+export interface QwenCallLogsDto {
+  logPath: string;
+  updatedAtMs: number | null;
+  records: QwenCallRecord[];
+}
+
+/** 单次 ComfyUI 工作流执行记录（来自 ComfyUI /history 并缓存到本地） */
+export interface ComfyCallRecord {
+  /** ComfyUI 的 prompt_id */
+  id: string;
+  /** 执行开始时间（毫秒时间戳） */
+  atMs: number | null;
+  /** 执行结果：success / error / interrupted / unknown */
+  status: string;
+  /** 执行耗时（毫秒） */
+  durationMs: number | null;
+  /** 输出条目数量 */
+  outputsCount: number;
+  /** 工作流节点数量 */
+  nodeCount: number;
+  /** 工作流节点显示名（按节点顺序） */
+  nodes: string[];
+  /** 从工作流节点中提取的文本提示词（null 表示没有文本输入） */
+  prompt: string | null;
+  /** 提示词是否因过长被截断 */
+  promptTruncated: boolean;
+  /** 失败原因（节点类型 + 异常信息） */
+  error: string | null;
+}
+
+/** `get_comfy_call_logs` 返回：缓存路径、ComfyUI 是否在线与生成记录（最新在前，最多 200 条） */
+export interface ComfyCallLogsDto {
+  logPath: string;
+  updatedAtMs: number | null;
+  running: boolean;
+  records: ComfyCallRecord[];
 }
