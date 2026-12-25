@@ -1,0 +1,22 @@
+# 依赖与构建产物
+/node_modules
+/dist
+/target
+/src-tauri/target
+
+# Tauri 自动生成的权限 schema
+/src-tauri/gen/schemas
+
+# 本地环境与编辑器
+*.local
+.env
+.env.*
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+Thumbs.db
+
+# 日志
+*.log
+npm-debug.log*

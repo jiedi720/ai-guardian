@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "最小权限：仅核心窗口/事件能力、窗口状态持久化与标题栏主题同步；不开放 shell、fs、process 等插件权限",
+  "windows": ["main"],
+  "permissions": ["core:default", "core:window:allow-set-theme", "window-state:default"]
+}
