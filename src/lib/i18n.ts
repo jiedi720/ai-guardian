@@ -574,7 +574,6 @@ const DICT: Record<string, [string, string]> = {
   "about.autoRefresh": ["Auto refresh", "自动刷新"],
   "about.enabled": ["Enabled", "已开启"],
   "about.disabled": ["Disabled", "已关闭"],
-  "about.syncNow": ["Sync now", "立即同步"],
 };
 
 /**

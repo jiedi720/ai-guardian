@@ -131,7 +131,6 @@ export function SettingsPage() {
     gpu,
     services,
     lastSyncedAt,
-    sync,
     lang,
     t,
   } = useDashboard();
@@ -621,12 +620,6 @@ export function SettingsPage() {
                 value={settings.autoRefresh ? t("about.enabled") : t("about.disabled")}
                 tone={settings.autoRefresh ? "success" : "muted"}
               />
-              <div className="pt-3">
-                <Button variant="secondary" size="sm" className="w-full" onClick={() => void sync()}>
-                  <RefreshCw className="size-3.5" />
-                  {t("about.syncNow")}
-                </Button>
-              </div>
             </CardContent>
           </Card>
         </div>
