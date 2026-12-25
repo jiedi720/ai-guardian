@@ -32,7 +32,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: "/settings", labelKey: "nav.settings", icon: SettingsIcon },
 ];
 
-const STORAGE_KEY = "am-guardian.sidebar-collapsed";
+const STORAGE_KEY = "ai-guardian.sidebar-collapsed";
 
 /** 左侧导航栏：品牌标识 / 页面导航 / 折叠 / 底部版本与系统状态 */
 export function Sidebar() {
@@ -91,11 +91,11 @@ export function Sidebar() {
       {/* 品牌区 */}
       <div className={cn("flex items-center gap-3 px-4 pt-5 pb-4", collapsed && "justify-center px-0")}>
         <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[var(--accent)] to-[#5f6fe0] text-[13px] font-bold tracking-tight text-[#0b1020] shadow-[0_10px_24px_-10px_var(--accent)]">
-          AM
+          AI
         </div>
         {!collapsed && (
           <div className="min-w-0 leading-tight">
-            <div className="text-[13px] font-bold tracking-[0.22em] text-ink">AM / GUARDIAN</div>
+            <div className="text-[13px] font-bold tracking-[0.22em] text-ink">AI / GUARDIAN</div>
             <div className="mt-0.5 truncate text-[10px] font-medium tracking-[0.18em] text-ink-3">
               {t("app.tagline")}
             </div>

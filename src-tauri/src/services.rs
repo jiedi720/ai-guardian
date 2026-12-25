@@ -137,7 +137,7 @@ impl ServiceManager {
         let other_st = self.probe(other);
         if other_st.alive() {
             anyhow::bail!(
-                "{} 仍在运行（端口 {} 在线）。两服务共享 24GB 显存，需先停对方。\n可执行: am-guardian stop {}",
+                "{} 仍在运行（端口 {} 在线）。两服务共享 24GB 显存，需先停对方。\n可执行: ai-guardian stop {}",
                 other.display_name(),
                 other.port(),
                 match other { ServiceId::Qwen4 => "qwen4", ServiceId::ComfyUI => "comfyui" }

@@ -1,4 +1,4 @@
-//! AM-Guardian Tauri 2 后端库：保留原有 ServiceManager / sample_gpu 业务逻辑，
+//! AI-Guardian Tauri 2 后端库：保留原有 ServiceManager / sample_gpu 业务逻辑，
 //! 通过独立异步任务采集状态，并以 Commands + Events 暴露给 React 前端。
 
 pub mod commands;
@@ -180,5 +180,5 @@ pub fn run() {
             commands::update_settings
         ])
         .run(tauri::generate_context!())
-        .expect("error while running AM Guardian");
+        .expect("error while running AI Guardian");
 }

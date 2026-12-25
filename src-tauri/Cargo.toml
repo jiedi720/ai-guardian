@@ -1,15 +1,15 @@
 [package]
-name = "am-guardian"
-version = "0.1.0"
+name = "ai-guardian"
+version = "0.1.1"
 edition = "2021"
-description = "AM-Guardian — Local AI workstation operations console (Tauri 2 desktop app)"
+description = "AI-Guardian — Local AI workstation operations console (Tauri 2 desktop app)"
 
 [lib]
-name = "am_guardian_lib"
+name = "ai_guardian_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
-name = "am-guardian"
+name = "ai-guardian"
 path = "src/main.rs"
 
 [build-dependencies]

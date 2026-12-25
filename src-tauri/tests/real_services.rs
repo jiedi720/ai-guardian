@@ -2,7 +2,7 @@
 //! `cargo test --test real_services -- --ignored --nocapture --test-threads=1`
 //! 会真实启动 / 停止本机 ComfyUI 与 Qwen4-35B-A3B 服务并占用 GPU，验证原有 ServiceManager 逻辑。
 
-use am_guardian_lib::services::{ServiceId, ServiceManager};
+use ai_guardian_lib::services::{ServiceId, ServiceManager};
 
 /// 真实启动 ComfyUI → 探测在线 → 验证与 Qwen4 互斥 → 停止 → 确认离线。
 #[test]

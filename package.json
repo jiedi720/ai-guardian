@@ -1,9 +1,9 @@
 {
-  "name": "am-guardian-desktop",
+  "name": "ai-guardian-desktop",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
-  "description": "AM-Guardian — Local AI workstation operations console (Tauri 2 + React)",
+  "description": "AI-Guardian — Local AI workstation operations console (Tauri 2 + React)",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

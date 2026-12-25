@@ -1,3 +1,3 @@
-// am-guardian 应用图标资源脚本
+// ai-guardian 应用图标资源脚本
 // 编译时由 embed-resource / windres 编译进 exe
 1 ICON "icon.ico"

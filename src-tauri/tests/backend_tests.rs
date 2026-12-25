@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use am_guardian_lib::models::*;
-use am_guardian_lib::monitor::GpuSnapshot;
-use am_guardian_lib::services::{ServiceId, ServiceManager, ServiceStatus};
-use am_guardian_lib::state::{classify_service, MonitorState, ProbeFailure};
+use ai_guardian_lib::models::*;
+use ai_guardian_lib::monitor::GpuSnapshot;
+use ai_guardian_lib::services::{ServiceId, ServiceManager, ServiceStatus};
+use ai_guardian_lib::state::{classify_service, MonitorState, ProbeFailure};
 
 /// 构造测试用状态中心（英文界面，便于断言后台活动日志文案）。
 fn make_state() -> MonitorState {

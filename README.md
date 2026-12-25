@@ -1,4 +1,4 @@
-# AM / GUARDIAN — Desktop
+# AI / GUARDIAN — Desktop
 
 本地 AI 工作站运维控制台：监控 GPU（`nvidia-smi`），并一键启停 **Qwen4-35B-A3B (llama-server)** 与 **ComfyUI H3**。
 
@@ -9,12 +9,12 @@
 - **业务逻辑全部保留在 Rust 后端**：`ServiceManager`（固定路径 / 端口 / 启动参数 / 探测 / 启停）、`GpuSnapshot`、`sample_gpu()` 均沿用原有实现。
 - **三个独立监控任务**：GPU、Qwen4、ComfyUI 各自运行独立的 tokio 循环，独立超时、独立状态与更新时间，任一任务失败或超时不影响其他任务。
 - **真实数据，不伪造**：前端不维护假状态；所有指标、状态、启停结果均来自后端真实返回值与事件推送。采样接口不支持的字段（功耗 / 时钟 / 风扇 / 启动时间）一律显示 `N/A`。
-- **最小权限**：capabilities 仅启用 `core:default` 与 `window-state:default`；不暴露任意 Shell / 文件系统 / 进程接口，服务操作只能通过白名单 `service_id`（`qwen4` / `comfyui`）调用。
+- **最小权限**：capabilities 仅启用 `core:default`、`core:window:allow-set-theme` 与 `window-state:default`；不暴露任意 Shell / 文件系统 / 进程接口，服务操作只能通过白名单 `service_id`（`qwen4` / `comfyui`）调用。
 
 ## 目录结构
 
 ```text
-AM-Guardian/
+AI-Guardian/
 ├── src/                          # React 前端
 │   ├── app/                      # App 外壳 + HashRouter 路由
 │   ├── components/
@@ -90,10 +90,10 @@ AM-Guardian/
 
 - `autoRefresh`、`gpuIntervalMs`（500–60000）、`probeIntervalMs`（500–60000）、`theme`（`dark` / `light` / `system`）、`animations`、`language`（`zh` 简体中文，默认 / `en` English）。
 - `theme: "system"` 时前端监听 `prefers-color-scheme` 跟随 Windows 深浅色实时切换，并同步 Tauri 原生标题栏主题；后端活动日志文案也随 `language` 切换。
-- 持久化位置：`%APPDATA%\com.amguardian.desktop\settings.json`（由后端写入，不创建 `.env`）。
+- 持久化位置：`%APPDATA%\com.aiguardian.desktop\settings.json`（由后端写入，不创建 `.env`）。
 - 窗口圆角：Windows 11 通过 `DwmSetWindowAttribute(DWMWA_WINDOW_CORNER_PREFERENCE)` 启用 DWM 原生圆角；Windows 10 自动回退为 `SetWindowRgn` 圆角区域（10 逻辑像素、按 DPI 缩放，最大化时取消裁剪，缩放时重建）。所有后台子进程（`nvidia-smi` / `netstat` / `taskkill` / `llama-server` / `python`）均以 `CREATE_NO_WINDOW` 启动，不弹出黑色控制台窗口。
 
-## 开发与构建（Windows 11）
+## 开发与构建（Windows 10 / 11）
 
 ```powershell
 # 前端依赖
