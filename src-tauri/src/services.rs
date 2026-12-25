@@ -135,16 +135,22 @@ impl ServiceManager {
             ServiceId::ComfyUI => ServiceId::Qwen4,
         };
         let other_st = self.probe(other);
-        if other_st.alive() {
+        if occupies_service_port(&other_st) {
+            let health = if other_st.http_ok {
+                "HTTP 健康检查通过"
+            } else {
+                "端口仍在监听，但 HTTP 健康检查未通过"
+            };
             anyhow::bail!(
-                "{} 仍在运行（端口 {} 在线）。两服务共享 24GB 显存，需先停对方。\n可执行: ai-guardian stop {}",
+                "{} 仍占用端口 {}（{}）。两服务共享 24GB 显存，必须先停止对方。\n可执行: ai-guardian stop {}",
                 other.display_name(),
                 other.port(),
+                health,
                 match other { ServiceId::Qwen4 => "qwen4", ServiceId::ComfyUI => "comfyui" }
             );
         }
 
-        // 幂等：已在跑就直接返回
+        // 幂等：健康检查通过时视为已运行；端口被占用但健康检查失败时拒绝重复拉起。
         let st = self.probe(sid);
         if st.alive() {
             return Ok(format!(
@@ -152,6 +158,13 @@ impl ServiceManager {
                 st.pid,
                 sid.port()
             ));
+        }
+        if occupies_service_port(&st) {
+            anyhow::bail!(
+                "{} 的端口 {} 已被占用，但 HTTP 健康检查失败。为避免重复启动进程，已拒绝启动。",
+                sid.display_name(),
+                sid.port()
+            );
         }
 
         match sid {
@@ -256,6 +269,32 @@ impl ServiceManager {
         let _ = self.stop(sid)?;
         std::thread::sleep(Duration::from_secs(2));
         self.start(sid)
+    }
+}
+
+/// 只要端口仍被监听，就必须视为服务占用资源；HTTP 健康检查失败不能解除显存互斥。
+fn occupies_service_port(status: &ServiceStatus) -> bool {
+    status.port_listening
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn degraded_service_still_occupies_its_port() {
+        let status = ServiceStatus {
+            port_listening: true,
+            http_ok: false,
+            pid: Some(1234),
+        };
+        assert!(!status.alive());
+        assert!(occupies_service_port(&status));
+    }
+
+    #[test]
+    fn offline_service_does_not_occupy_its_port() {
+        assert!(!occupies_service_port(&ServiceStatus::default()));
     }
 }
 
