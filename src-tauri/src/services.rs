@@ -145,6 +145,8 @@ pub struct ServiceManager {
     comfy_stable_mode: AtomicBool,
     /// ComfyUI 生成视频输出目录（空字符串表示使用默认 `<comfy_cwd>\output`）。
     comfy_output_dir: Mutex<String>,
+    /// Qwen4 启动上下文档位（tokens，默认 750K = 768000，下次启动 Qwen4 时生效）。
+    qwen_context: Mutex<u32>,
 }
 
 impl Default for ServiceManager {
@@ -174,6 +176,7 @@ impl ServiceManager {
             comfy_calls_file: r"C:\AI\ComfyUI\logs\ai-guardian-comfyui-calls.json".into(),
             comfy_stable_mode: AtomicBool::new(false),
             comfy_output_dir: Mutex::new(String::new()),
+            qwen_context: Mutex::new(crate::models::QWEN_CONTEXT_DEFAULT),
         }
     }
 
@@ -213,6 +216,21 @@ impl ServiceManager {
         } else {
             configured
         }
+    }
+
+    /// 设置 Qwen4 启动上下文档位（tokens，下次启动 Qwen4 时生效）。
+    pub fn set_qwen_context(&self, context: u32) {
+        *self.qwen_context.lock().unwrap() = context;
+    }
+
+    /// 当前配置的 Qwen4 上下文档位（tokens）。
+    pub fn qwen_context(&self) -> u32 {
+        *self.qwen_context.lock().unwrap()
+    }
+
+    /// Qwen4 上下文启动参数（`-c <tokens>`），供启动 llama-server 与测试使用。
+    pub fn qwen_context_args(&self) -> Vec<String> {
+        vec!["-c".to_string(), self.qwen_context().to_string()]
     }
 
     /// 生成 ComfyUI 启动参数（不含 `main.py`）：默认开启 SageAttention，
@@ -338,10 +356,10 @@ impl ServiceManager {
             .arg("on")
             .arg("--fit-target")
             .arg("2048")
-            // 默认上下文 750K（768000 tokens，750 × 1024）：模型原生支持到 1M，
-            // 本机 24GB 显存 + 128GB 内存下 750K 兼顾容量与速度（超出显存部分由 --fit on 自动回落到内存）
+            // 上下文档位来自设置 qwenContext（默认 750K = 768000 tokens，最大 1M）：
+            // 本机 24GB 显存 + 128GB 内存下由 --fit on / --lazy-mode on 自动回落超出显存的部分
             .arg("-c")
-            .arg("768000")
+            .arg(self.qwen_context().to_string())
             .arg("-np")
             .arg("1")
             .arg("--jinja")

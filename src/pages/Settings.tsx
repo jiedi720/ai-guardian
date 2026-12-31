@@ -4,6 +4,7 @@ import {
   Check,
   Clock3,
   Copy,
+  Cpu,
   Database,
   FolderOpen,
   Gauge,
@@ -38,6 +39,24 @@ import type { Language, RemoteStatusDto, Settings, ThemeMode } from "@/types";
 
 const GPU_INTERVALS = [500, 1000, 2000, 3000, 5000, 10000];
 const PROBE_INTERVALS = [1000, 2000, 5000, 10000, 30000];
+
+/** Qwen4 可选的上下文档位与实测参考速度（本机 RTX 4090 24GB、20K token 提示词、q8_0 KV 缓存） */
+const QWEN_CONTEXT_TIERS = [
+  { tokens: 196608, label: "192K", promptTps: 1377, genTps: 55 },
+  { tokens: 262144, label: "256K", promptTps: 1126, genTps: 50 },
+  { tokens: 393216, label: "384K", promptTps: 818, genTps: 45 },
+  { tokens: 512000, label: "500K", promptTps: 662, genTps: 40 },
+  { tokens: 614400, label: "600K", promptTps: 599, genTps: 37 },
+  { tokens: 716800, label: "700K", promptTps: 546, genTps: 33 },
+  { tokens: 768000, label: "750K", promptTps: 552, genTps: 33 },
+  { tokens: 819200, label: "800K", promptTps: 520, genTps: 31 },
+  { tokens: 921600, label: "900K", promptTps: 492, genTps: 27 },
+  { tokens: 1024000, label: "1000K", promptTps: 475, genTps: 26 },
+  { tokens: 1048576, label: "1M", promptTps: 463, genTps: 26 },
+];
+
+/** Qwen4 默认上下文档位（750K），与后端 QWEN_CONTEXT_DEFAULT 保持一致 */
+const QWEN_CONTEXT_DEFAULT = 768000;
 
 /** 间隔毫秒 → 展示文本 */
 function intervalLabel(ms: number): string {
@@ -115,6 +134,65 @@ function PillGroup<T extends string | number>({
           {opt.label}
         </button>
       ))}
+    </div>
+  );
+}
+
+/** 上下文档位选择网格：每个档位展示标签、token 数与实测参考速度，点击即切换 */
+function ContextTierGrid({
+  value,
+  onChange,
+  t,
+}: {
+  value: number;
+  onChange: (tokens: number) => void;
+  t: (key: string, vars?: Record<string, string | number>) => string;
+}) {
+  return (
+    <div
+      className="grid grid-cols-1 gap-2 sm:grid-cols-2 2xl:grid-cols-3"
+      role="group"
+      aria-label={t("settings.qwenContextAria")}
+    >
+      {QWEN_CONTEXT_TIERS.map((tier) => {
+        const active = value === tier.tokens;
+        return (
+          <button
+            key={tier.tokens}
+            type="button"
+            aria-pressed={active}
+            onClick={() => onChange(tier.tokens)}
+            className={cn(
+              "rounded-[10px] border px-3 py-2 text-left transition-colors",
+              active
+                ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                : "border-[var(--border-subtle)] bg-[var(--surface-tertiary)] hover:border-[var(--accent)] hover:bg-[var(--surface-hover)]",
+            )}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className={cn(
+                  "text-[13px] font-semibold tabular",
+                  active ? "text-[var(--accent)]" : "text-ink",
+                )}
+              >
+                {tier.label}
+              </span>
+              {tier.tokens === QWEN_CONTEXT_DEFAULT && (
+                <span className="rounded-full bg-[var(--surface-secondary)] px-1.5 py-0.5 text-[10px] text-ink-3">
+                  {t("settings.qwenContextDefault")}
+                </span>
+              )}
+            </div>
+            <div className="mt-0.5 text-[10.5px] text-ink-3 tabular">
+              {t("settings.qwenContextTokens", { tokens: tier.tokens })}
+            </div>
+            <div className="mt-1 text-[11px] leading-snug text-ink-2 tabular">
+              {t("settings.qwenContextSpeed", { prompt: tier.promptTps, gen: tier.genTps })}
+            </div>
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -306,6 +384,47 @@ export function SettingsPage() {
                   value={settings.probeIntervalMs}
                   onChange={(ms) => void apply({ probeIntervalMs: ms })}
                 />
+              </Row>
+            </CardContent>
+          </Card>
+
+          {/* Qwen4 启动选项：上下文档位决定启动参数 -c，附本机实测参考速度 */}
+          <Card>
+            <CardHeader>
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <Cpu className="size-4 text-[var(--accent)]" strokeWidth={1.9} />
+                  {t("settings.qwen")}
+                </CardTitle>
+                <CardDescription>{t("settings.qwenDesc")}</CardDescription>
+              </div>
+            </CardHeader>
+            <CardContent className="pt-1">
+              <Row
+                icon={<Cpu className="size-4" />}
+                title={t("settings.qwenContext")}
+                description={t("settings.qwenContextDesc")}
+                stacked
+              >
+                <div className="space-y-2.5">
+                  <ContextTierGrid
+                    value={settings.qwenContext}
+                    onChange={(tokens) => void apply({ qwenContext: tokens })}
+                    t={t}
+                  />
+                  <p className="text-[11px] leading-relaxed text-ink-3">
+                    {t("settings.qwenContextCurrent", {
+                      label:
+                        QWEN_CONTEXT_TIERS.find((tier) => tier.tokens === settings.qwenContext)
+                          ?.label ?? String(settings.qwenContext),
+                      tokens: settings.qwenContext,
+                    })}
+                  </p>
+                  <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-ink-3">
+                    <Info className="mt-0.5 size-3 shrink-0" />
+                    {t("settings.qwenContextHint")}
+                  </p>
+                </div>
               </Row>
             </CardContent>
           </Card>

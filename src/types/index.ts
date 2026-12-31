@@ -137,6 +137,8 @@ export interface Settings {
   comfyStableMode: boolean;
   /** ComfyUI 生成视频输出目录（空字符串表示 ComfyUI 默认目录） */
   comfyOutputDir: string;
+  /** Qwen4 启动上下文档位（tokens）：仅允许后端预设档位，默认 750K（768000） */
+  qwenContext: number;
 }
 
 /** `get_remote_status` 返回：远程控制服务运行状态与访问地址 */

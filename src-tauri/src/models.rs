@@ -321,7 +321,20 @@ pub struct Settings {
     /// ComfyUI 生成视频输出目录（绝对路径；空字符串表示使用 ComfyUI 默认的 `<ComfyUI>/output`）。
     #[serde(default)]
     pub comfy_output_dir: String,
+    /// Qwen4 启动上下文档位（tokens）：只能取 `QWEN_CONTEXT_TIERS` 中的值，默认 750K（768000）。
+    #[serde(default = "default_qwen_context")]
+    pub qwen_context: u32,
 }
+
+/// Qwen4 可选上下文档位（tokens）：192K / 256K / 384K / 500K / 600K / 700K / 750K / 800K / 900K / 1000K / 1M。
+/// 模型原生支持到 1M（1048576），本机 24GB 显存 + 128GB 内存下各档位配合 `--fit on` 均可加载运行。
+pub const QWEN_CONTEXT_TIERS: &[u32] = &[
+    196_608, 262_144, 393_216, 512_000, 614_400, 716_800, 768_000, 819_200, 921_600, 1_024_000,
+    1_048_576,
+];
+
+/// 默认 Qwen4 上下文档位：750K（750 × 1024 = 768000 tokens）。
+pub const QWEN_CONTEXT_DEFAULT: u32 = 768_000;
 
 /// 旧版本 settings.json 缺少 language 字段时的默认值。
 fn default_language() -> String {
@@ -331,6 +344,11 @@ fn default_language() -> String {
 /// 旧版本 settings.json 缺少 remote_port 字段时的默认值。
 fn default_remote_port() -> u16 {
     18790
+}
+
+/// 旧版本 settings.json 缺少 qwen_context 字段时的默认值（750K）。
+fn default_qwen_context() -> u32 {
+    QWEN_CONTEXT_DEFAULT
 }
 
 impl Default for Settings {
@@ -347,13 +365,15 @@ impl Default for Settings {
             remote_token: String::new(),
             comfy_stable_mode: false,
             comfy_output_dir: String::new(),
+            qwen_context: QWEN_CONTEXT_DEFAULT,
         }
     }
 }
 
 impl Settings {
     /// 校验并规范化设置：间隔夹取到 500..=60000ms，主题仅允许 dark / light / system，
-    /// 语言仅允许 zh / en，远程控制端口仅允许 1024-65535，开启远程控制时确保令牌有效。
+    /// 语言仅允许 zh / en，远程控制端口仅允许 1024-65535，开启远程控制时确保令牌有效，
+    /// Qwen4 上下文仅允许预设档位，ComfyUI 输出目录非空时必须为绝对路径。
     pub fn validate(mut self) -> Result<Self, ApiError> {
         self.gpu_interval_ms = self.gpu_interval_ms.clamp(500, 60_000);
         self.probe_interval_ms = self.probe_interval_ms.clamp(500, 60_000);
@@ -399,6 +419,16 @@ impl Settings {
                 format!(
                     "Unsupported ComfyUI output directory: {} (expected an absolute path)",
                     self.comfy_output_dir
+                ),
+            ));
+        }
+        // Qwen4 上下文只允许预设档位，避免写入超出模型上限或不受支持的数值
+        if !QWEN_CONTEXT_TIERS.contains(&self.qwen_context) {
+            return Err(ApiError::new(
+                "INVALID_SETTINGS",
+                format!(
+                    "Unsupported Qwen4 context size: {} (allowed: {:?})",
+                    self.qwen_context, QWEN_CONTEXT_TIERS
                 ),
             ));
         }

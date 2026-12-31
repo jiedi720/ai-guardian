@@ -563,6 +563,7 @@ fn busy_flag_and_json_contract() {
     assert_eq!(v["settings"]["remotePort"], 18790);
     assert_eq!(v["settings"]["comfyStableMode"], false);
     assert_eq!(v["settings"]["comfyOutputDir"], "");
+    assert_eq!(v["settings"]["qwenContext"], 768000);
     assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
 
     // 错误格式契约
@@ -960,4 +961,69 @@ fn comfy_progress_queue_parser_and_dto() {
     assert_eq!(v["queuePending"], 0);
     assert!(v.get("startedAtMs").is_some());
     assert!(v.get("updatedAtMs").is_some());
+}
+
+/// Qwen4 上下文档位设置：默认 750K（768000），启动参数 `-c <档位>` 跟随设置变化，
+/// 仅允许预设档位，旧版 settings.json 缺字段时回退默认档位，状态中心创建时同步给服务管理器。
+#[test]
+fn qwen_context_settings_and_launch_args() {
+    // 默认值：Settings 与 ServiceManager 均为 750K
+    assert_eq!(Settings::default().qwen_context, QWEN_CONTEXT_DEFAULT);
+    assert_eq!(QWEN_CONTEXT_DEFAULT, 768_000);
+    let mgr = ServiceManager::new();
+    assert_eq!(mgr.qwen_context(), 768_000);
+    assert_eq!(mgr.qwen_context_args(), vec!["-c", "768000"]);
+
+    // 切换档位后启动参数同步变化
+    mgr.set_qwen_context(512_000);
+    assert_eq!(mgr.qwen_context(), 512_000);
+    assert_eq!(mgr.qwen_context_args(), vec!["-c", "512000"]);
+    mgr.set_qwen_context(1_048_576);
+    assert_eq!(mgr.qwen_context_args(), vec!["-c", "1048576"]);
+
+    // 校验：所有预设档位均通过，非档位值被拒绝
+    for &tier in QWEN_CONTEXT_TIERS {
+        let ok = Settings {
+            qwen_context: tier,
+            ..Settings::default()
+        }
+        .validate();
+        assert!(ok.is_ok(), "档位 {tier} 应合法");
+    }
+    for bad in [0u32, 500_000, 1_000_000, 2_000_000] {
+        let res = Settings {
+            qwen_context: bad,
+            ..Settings::default()
+        }
+        .validate();
+        assert_eq!(
+            res.unwrap_err().code,
+            "INVALID_SETTINGS",
+            "非法上下文档位 {bad} 应被拒绝"
+        );
+    }
+
+    // 序列化为 camelCase，旧版 settings.json 缺字段时默认 750K
+    let v = serde_json::to_value(Settings {
+        qwen_context: 262_144,
+        ..Settings::default()
+    })
+    .unwrap();
+    assert_eq!(v["qwenContext"], 262_144);
+    let old = r#"{"autoRefresh":true,"gpuIntervalMs":2000,"probeIntervalMs":2000,"theme":"dark","animations":true,"language":"zh"}"#;
+    let parsed: Settings = serde_json::from_str(old).unwrap();
+    assert_eq!(parsed.qwen_context, 768_000);
+
+    // 状态中心创建时把档位同步给服务管理器
+    let shared = Arc::new(ServiceManager::new());
+    let state = MonitorState::new(
+        Arc::clone(&shared),
+        Settings {
+            qwen_context: 393_216,
+            ..Settings::default()
+        },
+    );
+    assert_eq!(shared.qwen_context(), 393_216);
+    assert_eq!(shared.qwen_context_args(), vec!["-c", "393216"]);
+    assert_eq!(state.settings().qwen_context, 393_216);
 }

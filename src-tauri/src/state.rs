@@ -190,10 +190,11 @@ pub struct MonitorState {
 }
 
 impl MonitorState {
-    /// 创建状态中心，并把初始设置中的 ComfyUI 稳定模式 / 输出目录同步给服务管理器。
+    /// 创建状态中心，并把初始设置中的 ComfyUI 稳定模式 / 输出目录与 Qwen4 上下文档位同步给服务管理器。
     pub fn new(manager: Arc<ServiceManager>, settings: Settings) -> Self {
         manager.set_comfy_stable_mode(settings.comfy_stable_mode);
         manager.set_comfy_output_dir(settings.comfy_output_dir.clone());
+        manager.set_qwen_context(settings.qwen_context);
         Self {
             manager,
             settings: RwLock::new(settings),
@@ -269,6 +270,8 @@ impl MonitorState {
             .set_comfy_stable_mode(validated.comfy_stable_mode);
         self.manager
             .set_comfy_output_dir(validated.comfy_output_dir.clone());
+        // Qwen4 上下文档位立即同步给服务管理器（下次启动 Qwen4 时生效）
+        self.manager.set_qwen_context(validated.qwen_context);
         *self.settings.write().unwrap() = validated.clone();
         let dir = app
             .path()

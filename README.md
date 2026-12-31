@@ -97,7 +97,7 @@ AI-Guardian/
 
 ## 设置
 
-- `autoRefresh`、`gpuIntervalMs`（500–60000）、`probeIntervalMs`（500–60000）、`theme`（`dark` / `light` / `system`）、`animations`、`language`（`zh` 简体中文，默认 / `en` English）、`remoteEnabled`（默认 `false`）、`remotePort`（1024–65535，默认 `18790`）、`remoteToken`（开启远程控制时自动生成）、`comfyStableMode`（ComfyUI 稳定模式，默认 `false`）、`comfyOutputDir`（ComfyUI 生成输出目录，空字符串表示使用 ComfyUI 默认目录，非空必须是绝对路径，否则返回 `INVALID_SETTINGS`）。
+- `autoRefresh`、`gpuIntervalMs`（500–60000）、`probeIntervalMs`（500–60000）、`theme`（`dark` / `light` / `system`）、`animations`、`language`（`zh` 简体中文，默认 / `en` English）、`remoteEnabled`（默认 `false`）、`remotePort`（1024–65535，默认 `18790`）、`remoteToken`（开启远程控制时自动生成）、`comfyStableMode`（ComfyUI 稳定模式，默认 `false`）、`comfyOutputDir`（ComfyUI 生成输出目录，空字符串表示使用 ComfyUI 默认目录，非空必须是绝对路径，否则返回 `INVALID_SETTINGS`）、`qwenContext`（Qwen4 启动上下文档位，默认 `768000` 即 750K，仅允许预设档位 `196608 / 262144 / 393216 / 512000 / 614400 / 716800 / 768000 / 819200 / 921600 / 1024000 / 1048576`，否则返回 `INVALID_SETTINGS`）。
 - `theme: "system"` 时前端监听 `prefers-color-scheme` 跟随 Windows 深浅色实时切换，并同步 Tauri 原生标题栏主题；后端活动日志文案也随 `language` 切换。
 - 持久化位置：`%APPDATA%\com.aiguardian.desktop\settings.json`（由后端写入，不创建 `.env`）。
 - 窗口圆角：Windows 11 通过 `DwmSetWindowAttribute(DWMWA_WINDOW_CORNER_PREFERENCE)` 启用 DWM 原生圆角；Windows 10 自动回退为 `SetWindowRgn` 圆角区域（10 逻辑像素、按 DPI 缩放，最大化时取消裁剪，缩放时重建）。所有后台子进程（`nvidia-smi` / `netstat` / `taskkill` / `llama-server` / `python`）均以 `CREATE_NO_WINDOW` 启动，不弹出黑色控制台窗口。
@@ -105,7 +105,23 @@ AI-Guardian/
 - ComfyUI 启动流程与 `C:\AI\ComfyUI\launchers\启动 MiniMax H3 (Sage加速).bat` 一致：关闭 Kryptex 挖矿进程 → 清理并拉起 `h3_auto_free.py`（任务后自动 `/free` 释放显存）与 `h3_open_when_ready.py`（就绪后打开浏览器）→ venv python 运行 `main.py --listen 127.0.0.1 --port 8188 --use-sage-attention`，输出写入 `C:\AI\ComfyUI\logs\ai-guardian-comfyui.log`。
 - ComfyUI 稳定模式（设置 → ComfyUI 启动选项，默认关闭）：开启后启动参数追加 `--disable-dynamic-vram`，走传统模型加载路径，规避 ComfyUI 0.47 + comfy-aimdo 0.6.2 的 Dynamic VRAM 在加载 MiniMax H3 文本编码器（`MiniMaxH3TEModel_`）时偶发的原生 `access violation` 崩溃（`model_patcher.py` 的 `load(for_dynamic=True)` → `partially_load`）。代价是生成耗时增加约 1 分钟（2 步诊断工作流实测 54–61s → 116s），修改后需重启 ComfyUI 生效；稳定模式仅改变本次启动参数，不修改 ComfyUI 自身文件。
 - Qwen4 运行日志：llama-server 的 stdout/stderr 写入 `C:\AI\llama.cpp\logs\ai-guardian-qwen4.log`（每次启动清空重写），其中包含每个 HTTP 请求（如 `POST /v1/chat/completions`）的调用记录与耗时；AI 服务页每张卡片提供「打开日志」按钮在资源管理器中定位日志文件。
-- Qwen4 上下文长度：模型（`qwen4exp`）GGUF 元数据声明原生支持 1M（`context_length = 1048576`），启动参数 `-c 768000` 为默认 750K（750 × 1024，`-np 1` 单槽位）。本机 RTX 4090 24GB + 128GB 内存下配合 `--fit on --fit-target 2048`、`--load-mode mmap`、`--lazy-mode on`，显存不足部分自动回落到内存；实测 500K–1M 各档均可正常加载并生成（20K 提示词处理 662→463 tok/s、生成 39.8→26.0 tok/s，约每加 100K 档位下降 5–8%）。请求超过 `-c` 上限会被 llama-server 拒绝并返回 `request (N tokens) exceeds the available context size`，此类失败请求不会出现在调用记录中。
+- Qwen4 上下文长度：模型（`qwen4exp`）GGUF 元数据声明原生支持 1M（`context_length = 1048576`），启动参数 `-c` 由设置项 `qwenContext` 决定（默认 `768000` 即 750K，`-np 1` 单槽位）。设置页「Qwen4 启动选项 → 上下文窗口」提供 11 个预设档位，点选后写入 `settings.json`，下次启动 Qwen4 时以 `-c <档位>` 生效。本机 RTX 4090 24GB + 128GB 内存下配合 `--fit on --fit-target 2048`、`--load-mode mmap`、`--lazy-mode on`、`--flash-attn on`、q8_0 KV 缓存，实测各档位参考速度如下（20,034 token 英文提示词、生成 48 token、ComfyUI 未运行、显存占用约 23GB，实际约有 ±10% 波动）：
+
+| 档位 | tokens | 提示词处理 (tok/s) | 生成 (tok/s) |
+| --- | --- | --- | --- |
+| 192K | 196608 | 1377 | 55 |
+| 256K | 262144 | 1126 | 50 |
+| 384K | 393216 | 818 | 45 |
+| 500K | 512000 | 662 | 40 |
+| 600K | 614400 | 599 | 37 |
+| 700K | 716800 | 546 | 33 |
+| 750K（默认） | 768000 | 552 | 33 |
+| 800K | 819200 | 520 | 31 |
+| 900K | 921600 | 492 | 27 |
+| 1000K | 1024000 | 475 | 26 |
+| 1M | 1048576 | 463 | 26 |
+
+  请求超过 `-c` 上限会被 llama-server 拒绝并返回 `request (N tokens) exceeds the available context size`，此类失败请求不会出现在调用记录中。
 - 跳转 ComfyUI 页面：AI 服务页 ComfyUI 卡片提供「打开 ComfyUI 页面」按钮，点击后由后端调用 Windows `ShellExecuteW` 以系统默认浏览器打开 `http://127.0.0.1:8188`（不启动额外控制台进程、无黑窗口）；ComfyUI 未运行（8188 未监听）或探测中时按钮禁用，若打开失败会在按钮下方显示后端返回的错误信息。
 - 调用记录页（侧栏「调用记录」`/calls`）：后端解析上述日志中的 `slot print_timing`（prompt eval / eval / total）三行，聚合为每次请求的提示词 token、首 token 耗时、生成 token、生成耗时、生成速度与总耗时；每 3 秒自动刷新，最新在前（最多 200 条）。调用时间为根据日志文件最后写入时间反推的估算值（误差约 1~2 秒）。点击任意一行可展开查看该次请求发送给模型的完整提示词（已应用聊天模板）：llama-server 以 `--log-prompts-dir C:\AI\llama.cpp\logs\ai-guardian-qwen4-prompts` 启动，每次请求写入一个以「启动以来毫秒数」命名的文件（每次启动 Qwen4 时清空），后端按任务耗时窗口将其配对到对应记录；单条提示词超过 1200 字符时在界面中截断并提示，完整内容仍在提示词目录中。
 - ComfyUI 生成记录：调用记录页顶部可切换「Qwen4 大模型 / ComfyUI 工作流」两个标签。ComfyUI 标签的数据来自 ComfyUI 自带的 `GET http://127.0.0.1:8188/history?max_items=200`：记录每次工作流执行的时间、状态（成功 / 失败 / 已取消）、耗时、输出数量、节点数，点击行可展开工作流中的文本提示词（`text` / `prompt` / `positive` / `negative` / `caption` / `string` / `value` 等输入）、节点流程（`标题 (class_type) → …`）以及失败时的错误信息。后端会把拉取到的记录合并缓存到 `C:\AI\ComfyUI\logs\ai-guardian-comfyui-calls.json`，因此 ComfyUI 停止后仍可查看历史记录；每次通过本应用启动 ComfyUI 时清空该缓存。界面每 3 秒刷新，单条提示词超过 1200 字符时截断并提示。

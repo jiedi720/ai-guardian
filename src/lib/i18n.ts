@@ -559,6 +559,33 @@ const DICT: Record<string, [string, string]> = {
     "Failed to open output folder: {error}",
     "打开输出目录失败：{error}",
   ],
+
+  // Qwen4 启动选项（上下文档位）
+  "settings.qwen": ["Qwen4 startup", "Qwen4 启动选项"],
+  "settings.qwenDesc": [
+    "Options applied the next time Qwen4 (llama-server) is started from AI Guardian.",
+    "下次在 AI Guardian 中启动 Qwen4（llama-server）时生效的选项。",
+  ],
+  "settings.qwenContext": ["Context window", "上下文窗口"],
+  "settings.qwenContextDesc": [
+    "How many tokens of context Qwen4 allocates at startup (passed as -c). Higher tiers hold longer conversations but are slower. Restart Qwen4 after changing.",
+    "Qwen4 启动时分配的上下文长度（作为 -c 参数传入）。档位越高可容纳的对话越长，但速度越慢。修改后需重启 Qwen4 生效。",
+  ],
+  "settings.qwenContextAria": ["Select Qwen4 context size", "选择 Qwen4 上下文档位"],
+  "settings.qwenContextTokens": ["{tokens} tokens", "{tokens} tokens"],
+  "settings.qwenContextSpeed": [
+    "Prompt {prompt} tok/s · Gen {gen} tok/s",
+    "提示词 {prompt} tok/s · 生成 {gen} tok/s",
+  ],
+  "settings.qwenContextDefault": ["Default", "默认"],
+  "settings.qwenContextCurrent": [
+    "Current tier: {label} ({tokens} tokens) · takes effect on next Qwen4 start",
+    "当前档位：{label}（{tokens} tokens）· 下次启动 Qwen4 时生效",
+  ],
+  "settings.qwenContextHint": [
+    "Reference speed measured on this machine (RTX 4090 24GB, 20K-token prompt, q8_0 KV cache, mmap + flash attention). Every tier uses about 23GB of VRAM; actual speed varies by roughly ±10%.",
+    "参考速度为本机实测（RTX 4090 24GB、20K token 提示词、q8_0 KV 缓存、mmap + flash attention）。各档位显存占用约 23GB，实际速度约有 ±10% 波动。",
+  ],
   "settings.about": ["About", "关于"],
   "settings.aboutDesc": ["AI-Guardian Desktop · Tauri 2 + React", "AI-Guardian 桌面版 · Tauri 2 + React"],
   "about.version": ["Version", "版本"],

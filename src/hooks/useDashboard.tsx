@@ -38,6 +38,7 @@ const DEFAULT_SETTINGS: Settings = {
   remoteToken: "",
   comfyStableMode: false,
   comfyOutputDir: "",
+  qwenContext: 768000,
 };
 
 /** ComfyUI 生成进度初始值（等待首屏同步或事件推送） */
