@@ -27,6 +27,11 @@ function formatTps(tps: number | null): string {
   return tps == null ? "—" : `${tps.toFixed(1)} tok/s`;
 }
 
+/** 整数 → 千分位文本（如 1234567 → 1,234,567） */
+function formatCount(n: number): string {
+  return n.toLocaleString("en-US");
+}
+
 /** 生成一条 Qwen 记录的稳定 key（轮询刷新时新记录插到最前，索引会变，需用内容特征定位） */
 function qwenRowKey(r: QwenCallRecord): string {
   return `${r.atMs ?? "na"}-${r.totalTokens}-${Math.round(r.totalMs)}`;
@@ -191,6 +196,7 @@ function QwenPanel() {
 
   const records = data?.records ?? [];
   const latest = records[0] ?? null;
+  const totals = data?.totals ?? null;
 
   /** 切换某条记录的提示词展开 / 收起状态 */
   const togglePrompt = (key: string) => {
@@ -204,7 +210,7 @@ function QwenPanel() {
 
   return (
     <div className="space-y-3">
-      {/* 概览条：累计调用 / 最近调用 / 最近生成速度 / 日志更新时间 */}
+      {/* 概览条：累计生成 tokens / 累计提示词 tokens / 累计请求 / 最近生成速度 / 日志更新时间 */}
       <motion.div
         initial={{ opacity: 0, y: 4 }}
         animate={{ opacity: 1, y: 0 }}
@@ -212,19 +218,28 @@ function QwenPanel() {
       >
         <Card subtle className="flex flex-wrap divide-x divide-[var(--divider)] sm:flex-nowrap">
           <StatCell
-            label={t("calls.stat.total")}
-            value={String(records.length)}
-            hint={t("calls.stat.totalHint")}
+            label={t("calls.stat.generated")}
+            value={formatCount(totals?.generatedTokens ?? 0)}
+            hint={t("calls.stat.generatedHint")}
           />
           <StatCell
-            label={t("calls.stat.last")}
-            value={latest?.atMs != null ? formatClock(latest.atMs) : "—"}
-            hint={t("calls.stat.lastHint")}
+            label={t("calls.stat.prompt")}
+            value={formatCount(totals?.promptTokens ?? 0)}
+            hint={t("calls.stat.promptHint")}
+          />
+          <StatCell
+            label={t("calls.stat.total")}
+            value={formatCount(totals?.requests ?? 0)}
+            hint={t("calls.stat.totalHint")}
           />
           <StatCell
             label={t("calls.stat.speed")}
             value={formatTps(latest?.evalTps ?? null)}
-            hint={t("calls.stat.speedHint")}
+            hint={
+              latest?.atMs != null
+                ? t("calls.stat.speedHintTime", { time: formatClock(latest.atMs) })
+                : t("calls.stat.speedHint")
+            }
           />
           <StatCell
             label={t("calls.stat.updated")}

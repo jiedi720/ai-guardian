@@ -1027,3 +1027,79 @@ fn qwen_context_settings_and_launch_args() {
     assert_eq!(shared.qwen_context_args(), vec!["-c", "256000"]);
     assert_eq!(state.settings().qwen_context, 256_000);
 }
+
+/// Qwen4 累计 token 统计：同一日志重复轮询不重复计数，日志追加只累加新增调用；
+/// llama-server 重启后日志首行变化（新批次），累计值保留并从 0 开始计入新日志。
+#[test]
+fn qwen_usage_stats_accumulate_across_restarts() {
+    use ai_guardian_lib::services::update_qwen_usage_stats;
+
+    let stats_path = std::env::temp_dir().join(format!(
+        "ag_qwen_stats_test_{}_{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let stats_path = stats_path.to_string_lossy().to_string();
+    let _ = std::fs::remove_file(&stats_path);
+
+    // 第一次运行日志：1 条调用（prompt 27 / eval 2 / total 29）
+    let log_one = "\
+0.16.278.408 I srv  server_on_li: listening on http://0.0.0.0:8080
+0.31.843.409 I slot print_timing: id  0 | task 0 | prompt eval time =     530.12 ms /    27 tokens (   19.63 ms per token,    50.93 tokens per second)
+0.31.843.417 I slot print_timing: id  0 | task 0 |        eval time =      24.67 ms /     2 tokens (   12.34 ms per token,    40.54 tokens per second)
+0.31.843.418 I slot print_timing: id  0 | task 0 |       total time =     554.78 ms /    29 tokens
+";
+    let t = update_qwen_usage_stats(&stats_path, log_one);
+    assert_eq!(t.requests, 1);
+    assert_eq!(t.prompt_tokens, 27);
+    assert_eq!(t.generated_tokens, 2);
+    assert_eq!(t.total_tokens, 29);
+
+    // 同一份日志重复读取（前端每 3 秒轮询）不得重复累加
+    let again = update_qwen_usage_stats(&stats_path, log_one);
+    assert_eq!(again, t);
+
+    // 日志追加第 2 条调用（prompt 10 / eval 5 / total 15）：只累加新增的 1 条
+    let log_two = format!(
+        "{log_one}\
+0.51.000.100 I slot print_timing: id  0 | task 1 | prompt eval time =     100.00 ms /    10 tokens (   10.00 ms per token,   100.00 tokens per second)
+0.51.000.120 I slot print_timing: id  0 | task 1 |        eval time =      50.00 ms /     5 tokens (   10.00 ms per token,   100.00 tokens per second)
+0.51.000.130 I slot print_timing: id  0 | task 1 |       total time =     150.00 ms /    15 tokens
+"
+    );
+    let t = update_qwen_usage_stats(&stats_path, &log_two);
+    assert_eq!(t.requests, 2);
+    assert_eq!(t.prompt_tokens, 37);
+    assert_eq!(t.generated_tokens, 7);
+    assert_eq!(t.total_tokens, 44);
+
+    // Qwen4 重启：日志被清空重写，首行变化且条数少于上次已计数（1 < 2），
+    // 累计值保留，新日志的调用正常计入（prompt 100 / eval 20 / total 120）
+    let log_new_run = "\
+0.02.999.000 I srv  server_on_li: listening on http://0.0.0.0:8080 (restart)
+0.20.000.000 I slot print_timing: id  0 | task 0 | prompt eval time =     500.00 ms /   100 tokens (    5.00 ms per token,   200.00 tokens per second)
+0.20.000.100 I slot print_timing: id  0 | task 0 |        eval time =     200.00 ms /    20 tokens (   10.00 ms per token,   100.00 tokens per second)
+0.20.000.200 I slot print_timing: id  0 | task 0 |       total time =     700.00 ms /   120 tokens
+";
+    let t = update_qwen_usage_stats(&stats_path, log_new_run);
+    assert_eq!(t.requests, 3);
+    assert_eq!(t.prompt_tokens, 137);
+    assert_eq!(t.generated_tokens, 27);
+    assert_eq!(t.total_tokens, 164);
+
+    // 新日志重复读取同样不重复计数；空日志不影响已有累计值
+    assert_eq!(update_qwen_usage_stats(&stats_path, log_new_run), t);
+    assert_eq!(update_qwen_usage_stats(&stats_path, ""), t);
+
+    // 统计文件持久化为 camelCase 字段
+    let raw: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&stats_path).unwrap()).unwrap();
+    assert_eq!(raw["requests"], 3);
+    assert_eq!(raw["promptTokens"], 137);
+    assert_eq!(raw["generatedTokens"], 27);
+    assert_eq!(raw["totalTokens"], 164);
+    let _ = std::fs::remove_file(&stats_path);
+}

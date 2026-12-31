@@ -518,10 +518,15 @@
     if (callsTab === 'qwen') {
       var q = calls.qwen;
       var recs = q && q.records ? q.records : [];
+      var qtot = q && q.totals ? q.totals : null;
+      var totalsLine = qtot ? '<div class="meta" style="padding:6px 4px">' +
+        tr('累计生成 ', 'Total generated ') + esc(Number(qtot.generatedTokens || 0).toLocaleString('en-US')) + ' tok · ' +
+        tr('累计提示 ', 'total prompt ') + esc(Number(qtot.promptTokens || 0).toLocaleString('en-US')) + ' tok · ' +
+        tr('请求 ', 'requests ') + esc(Number(qtot.requests || 0).toLocaleString('en-US')) + '</div>' : '';
       if (!recs.length) {
-        body = '<div class="empty">' + tr('暂无 Qwen4 调用记录', 'No Qwen4 calls recorded yet') + '</div>';
+        body = totalsLine + '<div class="empty">' + tr('暂无 Qwen4 调用记录', 'No Qwen4 calls recorded yet') + '</div>';
       } else {
-        body = recs.slice(0, 50).map(function (r, i) {
+        body = totalsLine + recs.slice(0, 50).map(function (r, i) {
           var key = 'q' + i;
           var open = !!expanded[key];
           var line = '<div class="call-line">' +

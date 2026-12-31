@@ -19,7 +19,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::models::{ComfyCallLogsDto, ComfyCallRecord, QwenCallLogsDto, QwenCallRecord};
+use crate::models::{
+    ComfyCallLogsDto, ComfyCallRecord, QwenCallLogsDto, QwenCallRecord, QwenUsageTotals,
+};
+use serde::{Deserialize, Serialize};
 
 /// Windows 下以隐藏控制台方式创建子进程命令：桌面 GUI 调用 netstat / taskkill /
 /// llama-server / python 等控制台程序时使用 CREATE_NO_WINDOW，避免弹出黑色控制台窗口。
@@ -131,6 +134,10 @@ pub struct ServiceManager {
     qwen4_log: String,
     /// Qwen4 提示词目录（llama-server `--log-prompts-dir` 输出，每次请求一个文件）。
     qwen4_prompts_dir: String,
+    /// Qwen4 累计 token 统计文件（跨 Qwen4 重启累计，不随日志清空而重置）。
+    qwen4_stats_file: String,
+    /// 串行化累计统计的读-改-写，避免并发轮询导致重复计数。
+    qwen_stats_lock: Mutex<()>,
     /// ComfyUI 启动参数。
     comfy_python: String,
     comfy_pythonw: String,
@@ -166,6 +173,8 @@ impl ServiceManager {
             qwen4_api_key_file: r"C:\AI\llama.cpp\api-key.txt".into(),
             qwen4_log: r"C:\AI\llama.cpp\logs\ai-guardian-qwen4.log".into(),
             qwen4_prompts_dir: r"C:\AI\llama.cpp\logs\ai-guardian-qwen4-prompts".into(),
+            qwen4_stats_file: r"C:\AI\llama.cpp\logs\ai-guardian-qwen4-stats.json".into(),
+            qwen_stats_lock: Mutex::new(()),
             comfy_python: r"C:\AI\ComfyUI\venv\Scripts\python.exe".into(),
             comfy_pythonw: r"C:\AI\ComfyUI\venv\Scripts\pythonw.exe".into(),
             comfy_base: r"C:\AI\ComfyUI".into(),
@@ -534,7 +543,7 @@ impl ServiceManager {
     }
 
     /// 读取并解析 Qwen4 运行日志中的调用记录（最新在前，最多 200 条），
-    /// 并按时间窗口把提示词目录中的文件配对到每条记录。
+    /// 按时间窗口把提示词目录中的文件配对到每条记录，并增量累加跨重启的累计 token 统计。
     pub fn qwen_call_logs(&self) -> QwenCallLogsDto {
         let path = &self.qwen4_log;
         let mtime_ms = std::fs::metadata(path)
@@ -543,10 +552,20 @@ impl ServiceManager {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as u64);
         let text = std::fs::read_to_string(path).unwrap_or_default();
+        let calls = parse_calls(&text);
+        // 累计统计：加锁后读取统计文件、累加本次日志中新增的调用并写盘，避免并发轮询重复计数
+        let totals = {
+            let _guard = self.qwen_stats_lock.lock().unwrap();
+            let mut store = load_qwen_usage_store(&self.qwen4_stats_file);
+            if store.accumulate(&text, &calls) {
+                save_qwen_usage_store(&self.qwen4_stats_file, &store);
+            }
+            store.totals()
+        };
         let records = match mtime_ms {
             Some(anchor) => {
                 let prompts = read_prompt_files(&self.qwen4_prompts_dir);
-                build_qwen_call_records(&text, anchor, &prompts)
+                finalize_calls(calls, anchor, &prompts)
             }
             None => Vec::new(),
         };
@@ -554,6 +573,7 @@ impl ServiceManager {
             log_path: path.clone(),
             updated_at_ms: mtime_ms,
             records,
+            totals,
         }
     }
 
@@ -933,6 +953,104 @@ pub fn build_qwen_call_records(
     prompts: &[(u64, String)],
 ) -> Vec<QwenCallRecord> {
     finalize_calls(parse_calls(text), anchor_ms, prompts)
+}
+
+// ---------------------------------------------------------------------- Qwen4 累计 token 统计
+
+/// Qwen4 累计 token 统计的持久化内容（保存在日志目录旁的 JSON 文件中）。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct QwenUsageStore {
+    /// 累计完成的请求数
+    requests: u64,
+    /// 累计提示词（prefill）token 数
+    prompt_tokens: u64,
+    /// 累计生成 token 数
+    generated_tokens: u64,
+    /// 累计总 token 数（提示词 + 生成）
+    total_tokens: u64,
+    /// 当前日志批次的指纹（日志首行），用于识别 llama-server 重启后重写的新日志
+    #[serde(default)]
+    run_marker: String,
+    /// 当前日志中已计入累计统计的调用条数
+    #[serde(default)]
+    run_counted: usize,
+}
+
+impl QwenUsageStore {
+    /// 把当前日志中的调用增量累加到累计统计：同一批次只累加新增条数；
+    /// 日志首行变化或条数回退（llama-server 重启后日志被清空重写）时从头开始计。
+    /// 返回累计统计是否发生变化（用于决定是否写盘）。
+    fn accumulate(&mut self, text: &str, calls: &[ParsedCall]) -> bool {
+        let marker = qwen_log_run_marker(text);
+        if marker.is_empty() {
+            return false;
+        }
+        let total = calls.len();
+        if self.run_marker != marker || total < self.run_counted {
+            self.run_marker = marker;
+            self.run_counted = 0;
+        }
+        if total <= self.run_counted {
+            return false;
+        }
+        for call in &calls[self.run_counted..] {
+            self.requests += 1;
+            self.prompt_tokens += call.record.prompt_tokens;
+            self.generated_tokens += call.record.eval_tokens;
+            self.total_tokens += call.record.total_tokens;
+        }
+        self.run_counted = total;
+        true
+    }
+
+    /// 转换为对外返回的累计统计 DTO。
+    fn totals(&self) -> QwenUsageTotals {
+        QwenUsageTotals {
+            requests: self.requests,
+            prompt_tokens: self.prompt_tokens,
+            generated_tokens: self.generated_tokens,
+            total_tokens: self.total_tokens,
+        }
+    }
+}
+
+/// 读取 Qwen4 累计统计文件（不存在或格式非法时返回空统计）。
+fn load_qwen_usage_store(path: &str) -> QwenUsageStore {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<QwenUsageStore>(&text).ok())
+        .unwrap_or_default()
+}
+
+/// 保存 Qwen4 累计统计文件（自动创建目录；失败时忽略，不影响调用记录展示）。
+fn save_qwen_usage_store(path: &str, store: &QwenUsageStore) {
+    if let Some(dir) = Path::new(path).parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(store) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+/// 取日志首行作为“运行批次指纹”：llama-server 每次启动都会清空重写日志，
+/// 首行内容（含启动时间戳）变化即判定为新一次运行；日志为空时返回空字符串。
+fn qwen_log_run_marker(text: &str) -> String {
+    text.lines()
+        .find(|line| !line.trim().is_empty())
+        .map(|line| line.chars().take(120).collect())
+        .unwrap_or_default()
+}
+
+/// 根据 Qwen4 运行日志增量更新持久化累计 token 统计并返回最新累计值。
+/// 与 `qwen_call_logs` 内部使用同一套累加规则；供独立调用与测试使用。
+pub fn update_qwen_usage_stats(stats_path: &str, text: &str) -> QwenUsageTotals {
+    let mut store = load_qwen_usage_store(stats_path);
+    let calls = parse_calls(text);
+    if store.accumulate(text, &calls) {
+        save_qwen_usage_store(stats_path, &store);
+    }
+    store.totals()
 }
 
 // ---------------------------------------------------------------------- ComfyUI 生成记录

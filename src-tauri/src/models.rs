@@ -551,13 +551,29 @@ pub struct QwenCallRecord {
     pub prompt_truncated: bool,
 }
 
-/// `get_qwen_call_logs` 返回：日志文件路径、最后写入时间与调用记录（最新在前，最多 200 条）。
+/// Qwen4 累计 token 统计（持久化在日志目录旁的 JSON 文件中，跨 Qwen4 重启累计）。
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct QwenUsageTotals {
+    /// 累计完成的请求数
+    pub requests: u64,
+    /// 累计提示词（prefill）token 数
+    pub prompt_tokens: u64,
+    /// 累计生成 token 数
+    pub generated_tokens: u64,
+    /// 累计总 token 数（提示词 + 生成）
+    pub total_tokens: u64,
+}
+
+/// `get_qwen_call_logs` 返回：日志文件路径、最后写入时间、调用记录（最新在前，最多 200 条）
+/// 与跨重启累计的 token 统计。
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct QwenCallLogsDto {
     pub log_path: String,
     pub updated_at_ms: Option<u64>,
     pub records: Vec<QwenCallRecord>,
+    pub totals: QwenUsageTotals,
 }
 
 // ----------------------------------------------------------------- ComfyUI 生成记录 DTO

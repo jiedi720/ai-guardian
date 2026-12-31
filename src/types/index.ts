@@ -206,11 +206,24 @@ export interface QwenCallRecord {
   promptTruncated: boolean;
 }
 
-/** `get_qwen_call_logs` 返回：日志路径、最后写入时间与调用记录（最新在前，最多 200 条） */
+/** Qwen4 累计 token 统计（跨 Qwen4 重启累计，持久化在日志目录旁的 JSON 文件中） */
+export interface QwenUsageTotals {
+  /** 累计完成的请求数 */
+  requests: number;
+  /** 累计提示词（prefill）token 数 */
+  promptTokens: number;
+  /** 累计生成 token 数 */
+  generatedTokens: number;
+  /** 累计总 token 数（提示词 + 生成） */
+  totalTokens: number;
+}
+
+/** `get_qwen_call_logs` 返回：日志路径、最后写入时间、调用记录（最新在前，最多 200 条）与累计 token 统计 */
 export interface QwenCallLogsDto {
   logPath: string;
   updatedAtMs: number | null;
   records: QwenCallRecord[];
+  totals: QwenUsageTotals;
 }
 
 /** 单次 ComfyUI 工作流执行记录（来自 ComfyUI /history 并缓存到本地） */
