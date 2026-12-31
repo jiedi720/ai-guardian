@@ -127,6 +127,12 @@ pub fn get_qwen_call_logs(state: AppState) -> Result<QwenCallLogsDto, ApiError> 
     Ok(state.manager().qwen_call_logs())
 }
 
+/// 读取 Qwen4 某条调用对应的完整提示词（按提示词文件名从日志旁的 prompts 目录读取）。
+#[tauri::command]
+pub fn get_qwen_prompt(state: AppState, file: String) -> Result<String, ApiError> {
+    state.manager().read_qwen_prompt(&file)
+}
+
 /// 读取 ComfyUI 工作流执行记录（来自 ComfyUI `/history`，并与本地缓存合并，最新在前，最多 200 条）。
 #[tauri::command]
 pub fn get_comfy_call_logs(state: AppState) -> Result<ComfyCallLogsDto, ApiError> {

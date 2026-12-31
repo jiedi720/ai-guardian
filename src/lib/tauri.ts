@@ -101,6 +101,11 @@ export function getQwenCallLogs() {
   return call<QwenCallLogsDto>("get_qwen_call_logs");
 }
 
+/** 读取 Qwen4 某条调用对应的完整提示词（按提示词文件名从日志旁的 prompts 目录读取） */
+export function getQwenPrompt(file: string) {
+  return call<string>("get_qwen_prompt", { file });
+}
+
 /** 读取 ComfyUI 工作流执行记录（来自 /history 与本地缓存，最新在前，最多 200 条） */
 export function getComfyCallLogs() {
   return call<ComfyCallLogsDto>("get_comfy_call_logs");

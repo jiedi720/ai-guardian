@@ -549,6 +549,8 @@ pub struct QwenCallRecord {
     pub prompt: Option<String>,
     /// 提示词是否因过长被截断（完整内容见日志旁的 prompts 目录）
     pub prompt_truncated: bool,
+    /// 配对到的提示词文件名（位于日志旁的 prompts 目录；None 表示未配对到）
+    pub prompt_file: Option<String>,
 }
 
 /// Qwen4 累计 token 统计（持久化在日志目录旁的 JSON 文件中，跨 Qwen4 重启累计）。

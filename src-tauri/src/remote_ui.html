@@ -230,6 +230,9 @@
   var busy = {};
   var feedback = {};
   var expanded = {};
+  // 按提示词文件名缓存的完整提示词（展开被截断记录时按需加载）
+  var fullPrompts = {};
+  var promptLoading = {};
   var lastSync = null;
   var conn = 'connecting';
   var snapshotBusy = false;
@@ -538,8 +541,12 @@
             '<span class="chev">' + (open ? '▾' : '▸') + '</span></div>';
           var detail = '';
           if (open) {
-            detail = '<div class="detail"><div class="lbl">' + tr('提示词', 'Prompt') + (r.promptTruncated ? tr('（已截断）', ' (truncated)') : '') + '</div>' +
-              (r.prompt ? '<pre>' + esc(r.prompt) + '</pre>' : '<div class="fb">' + tr('未记录到提示词', 'No prompt captured') + '</div>') + '</div>';
+            var fullText = r.promptFile && fullPrompts[r.promptFile] ? fullPrompts[r.promptFile] : null;
+            var promptNote = r.promptTruncated && !fullText
+              ? (promptLoading[r.promptFile] ? tr('（已截断，正在加载完整提示词…）', ' (truncated, loading full prompt…)') : tr('（已截断）', ' (truncated)'))
+              : '';
+            detail = '<div class="detail"><div class="lbl">' + (fullText ? tr('完整提示词', 'Full prompt') : tr('提示词', 'Prompt')) + esc(promptNote) + '</div>' +
+              (fullText || r.prompt ? '<pre>' + esc(fullText || r.prompt) + '</pre>' : '<div class="fb">' + tr('未记录到提示词', 'No prompt captured') + '</div>') + '</div>';
           }
           return '<div class="call" data-act="toggle" data-key="' + key + '">' + line + detail + '</div>';
         }).join('');
@@ -613,7 +620,23 @@
       refreshCalls();
     } else if (act === 'toggle') {
       var key = el.getAttribute('data-key');
-      expanded[key] = !expanded[key];
+      var opening = !expanded[key];
+      expanded[key] = opening;
+      // 展开被截断的 Qwen4 调用记录时，按需从后端读取 prompts 目录中的完整提示词
+      if (opening && key.charAt(0) === 'q' && calls.qwen && calls.qwen.records) {
+        var rec = calls.qwen.records[parseInt(key.slice(1), 10)];
+        if (rec && rec.promptTruncated && rec.promptFile && !fullPrompts[rec.promptFile] && !promptLoading[rec.promptFile]) {
+          promptLoading[rec.promptFile] = true;
+          api('/api/qwen-prompt?file=' + encodeURIComponent(rec.promptFile)).then(function (res) {
+            fullPrompts[rec.promptFile] = res && res.content ? res.content : '';
+          }).catch(function () {
+            fullPrompts[rec.promptFile] = tr('（加载完整提示词失败）', '(failed to load full prompt)');
+          }).then(function () {
+            delete promptLoading[rec.promptFile];
+            renderCalls();
+          });
+        }
+      }
       render();
     } else if (act === 'login') {
       submitLogin();

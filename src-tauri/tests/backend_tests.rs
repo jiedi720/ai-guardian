@@ -422,9 +422,12 @@ fn qwen_call_prompt_matching() {
         Some(1200)
     );
     assert!(records[0].prompt_truncated);
+    // 配对到的提示词文件名（12 位补零毫秒数）供前端按需读取完整提示词
+    assert_eq!(records[0].prompt_file.as_deref(), Some("000000050850.txt"));
     // 较早一条配对第一个提示词，未截断
     assert_eq!(records[1].prompt.as_deref(), Some("PROMPT_ONE"));
     assert!(!records[1].prompt_truncated);
+    assert_eq!(records[1].prompt_file.as_deref(), Some("000000031280.txt"));
     // 没有任何提示词文件时不配对
     let plain = build_qwen_call_records(log, anchor, &[]);
     assert!(plain
@@ -1026,6 +1029,24 @@ fn qwen_context_settings_and_launch_args() {
     assert_eq!(shared.qwen_context(), 256_000);
     assert_eq!(shared.qwen_context_args(), vec!["-c", "256000"]);
     assert_eq!(state.settings().qwen_context, 256_000);
+}
+
+/// Qwen4 完整提示词读取：仅允许 12 位数字命名的 .txt 文件，路径穿越与非法文件名被拒绝。
+#[test]
+fn qwen_prompt_file_name_validation() {
+    let mgr = ServiceManager::new();
+    for bad in [
+        "",
+        "../secret.txt",
+        r"..\secret.txt",
+        "000000000001.txt.bak",
+        "abcdefghijkl.txt",
+        "00000000000.txt",
+        r"C:\AI\llama.cpp\logs\ai-guardian-qwen4-prompts\000000000001.txt",
+    ] {
+        let err = mgr.read_qwen_prompt(bad).unwrap_err();
+        assert_eq!(err.code, "INVALID_PROMPT_FILE", "应拒绝文件名: {bad}");
+    }
 }
 
 /// Qwen4 累计 token 统计：同一日志重复轮询不重复计数，日志追加只累加新增调用；

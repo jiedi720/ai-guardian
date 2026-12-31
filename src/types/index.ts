@@ -204,6 +204,8 @@ export interface QwenCallRecord {
   prompt: string | null;
   /** 提示词是否因过长被截断（完整内容见日志旁的 prompts 目录） */
   promptTruncated: boolean;
+  /** 配对到的提示词文件名（位于日志旁的 prompts 目录；null 表示未配对到） */
+  promptFile: string | null;
 }
 
 /** Qwen4 累计 token 统计（跨 Qwen4 重启累计，持久化在日志目录旁的 JSON 文件中） */

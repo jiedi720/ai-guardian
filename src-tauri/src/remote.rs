@@ -495,6 +495,27 @@ async fn handle_connection(
         ("GET", "/api/qwen-calls") => {
             write_json(&mut stream, 200, &state.manager().qwen_call_logs())
         }
+        // 读取某条 Qwen4 调用的完整提示词（?file=<12 位数字>.txt）
+        ("GET", "/api/qwen-prompt") => {
+            let Some(file) = query_param(&query, "file") else {
+                let err = ApiError::new("INVALID_PROMPT_FILE", "缺少 file 参数");
+                return write_json(&mut stream, 400, &err);
+            };
+            match state.manager().read_qwen_prompt(&file) {
+                Ok(content) => {
+                    let body = serde_json::json!({ "content": content });
+                    write_json(&mut stream, 200, &body)
+                }
+                Err(err) => {
+                    let status = match err.code.as_str() {
+                        "INVALID_PROMPT_FILE" => 400,
+                        "PROMPT_NOT_FOUND" => 404,
+                        _ => 500,
+                    };
+                    write_json(&mut stream, status, &err)
+                }
+            }
+        }
         ("GET", "/api/comfy-calls") => {
             write_json(&mut stream, 200, &state.manager().comfy_call_logs())
         }

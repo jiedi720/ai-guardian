@@ -20,7 +20,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::models::{
-    ComfyCallLogsDto, ComfyCallRecord, QwenCallLogsDto, QwenCallRecord, QwenUsageTotals,
+    ApiError, ComfyCallLogsDto, ComfyCallRecord, QwenCallLogsDto, QwenCallRecord, QwenUsageTotals,
 };
 use serde::{Deserialize, Serialize};
 
@@ -577,6 +577,32 @@ impl ServiceManager {
         }
     }
 
+    /// 读取 Qwen4 提示词目录中指定文件的完整提示词文本。
+    /// 仅允许 12 位数字命名的 `.txt` 文件，避免路径穿越；文件不存在或读取失败返回对应错误码。
+    pub fn read_qwen_prompt(&self, file: &str) -> Result<String, ApiError> {
+        let valid = file.len() == 16
+            && file.ends_with(".txt")
+            && file[..12].chars().all(|c| c.is_ascii_digit());
+        if !valid {
+            return Err(ApiError::new(
+                "INVALID_PROMPT_FILE",
+                format!("非法的提示词文件名: {file}"),
+            ));
+        }
+        let path = Path::new(&self.qwen4_prompts_dir).join(file);
+        match std::fs::read(&path) {
+            Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(ApiError::new(
+                "PROMPT_NOT_FOUND",
+                format!("提示词文件不存在: {file}"),
+            )),
+            Err(err) => Err(ApiError::new(
+                "READ_FAILED",
+                format!("读取提示词文件失败: {err}"),
+            )),
+        }
+    }
+
     /// 读取 ComfyUI 生成记录：ComfyUI 在线时从 `/history` 拉取最新执行记录，
     /// 与本地缓存文件合并（按 prompt_id 去重、按时间倒序、最多 200 条）并写回缓存；
     /// ComfyUI 未运行时直接返回缓存中的记录。
@@ -873,6 +899,7 @@ fn parse_calls(text: &str) -> Vec<ParsedCall> {
                         total_ms: ms,
                         prompt: None,
                         prompt_truncated: false,
+                        prompt_file: None,
                     },
                 });
             }
@@ -928,6 +955,8 @@ fn finalize_calls(
             };
             c.record.prompt = Some(kept);
             c.record.prompt_truncated = truncated;
+            // 记录对应的提示词文件名（llama-server 以 12 位补零的毫秒数命名），供按需读取完整内容
+            c.record.prompt_file = Some(format!("{:012}.txt", sorted[i].0));
         }
     }
 

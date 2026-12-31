@@ -275,6 +275,7 @@ pub fn run() {
             commands::open_comfy_output,
             commands::get_comfy_progress,
             commands::get_qwen_call_logs,
+            commands::get_qwen_prompt,
             commands::get_comfy_call_logs,
             commands::get_settings,
             commands::update_settings,

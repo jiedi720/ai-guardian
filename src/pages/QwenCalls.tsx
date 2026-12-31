@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useDashboard } from "@/hooks/useDashboard";
-import { getComfyCallLogs, getQwenCallLogs, openServiceLog } from "@/lib/tauri";
+import { getComfyCallLogs, getQwenCallLogs, getQwenPrompt, openServiceLog } from "@/lib/tauri";
 import { cn, formatClock, normalizeError } from "@/lib/utils";
 import type { ComfyCallLogsDto, ComfyCallRecord, QwenCallLogsDto, QwenCallRecord } from "@/types";
 
@@ -165,6 +165,10 @@ function QwenPanel() {
   const [loading, setLoading] = useState(true);
   // 已展开提示词的记录 key 集合
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  // 按需加载的完整提示词：key 为记录 key，值为加载中 / 文本 / 错误
+  const [fullPrompts, setFullPrompts] = useState<
+    Record<string, { loading?: boolean; text?: string; error?: string }>
+  >({});
   // 组件是否仍挂载（避免卸载后异步 setState）
   const aliveRef = useRef(true);
 
@@ -198,14 +202,35 @@ function QwenPanel() {
   const latest = records[0] ?? null;
   const totals = data?.totals ?? null;
 
-  /** 切换某条记录的提示词展开 / 收起状态 */
-  const togglePrompt = (key: string) => {
+  /** 按提示词文件名从后端读取完整提示词（仅在展开被截断的记录时触发） */
+  const loadFullPrompt = useCallback(async (key: string, file: string) => {
+    setFullPrompts((prev) => ({ ...prev, [key]: { loading: true } }));
+    try {
+      const text = await getQwenPrompt(file);
+      if (!aliveRef.current) return;
+      setFullPrompts((prev) => ({ ...prev, [key]: { text } }));
+    } catch (err) {
+      if (!aliveRef.current) return;
+      setFullPrompts((prev) => ({
+        ...prev,
+        [key]: { error: normalizeError(err).message },
+      }));
+    }
+  }, []);
+
+  /** 切换某条记录的提示词展开 / 收起；展开被截断的记录时自动加载完整提示词 */
+  const togglePrompt = (r: QwenCallRecord) => {
+    const key = qwenRowKey(r);
+    const willExpand = !expanded.has(key);
     setExpanded((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
       return next;
     });
+    if (willExpand && r.promptTruncated && r.promptFile && !fullPrompts[key]) {
+      void loadFullPrompt(key, r.promptFile);
+    }
   };
 
   return (
@@ -302,6 +327,7 @@ function QwenPanel() {
                   const key = qwenRowKey(r);
                   const canExpand = r.prompt != null;
                   const isOpen = canExpand && expanded.has(key);
+                  const full = fullPrompts[key];
                   return (
                     <Fragment key={key}>
                       <tr
@@ -309,7 +335,7 @@ function QwenPanel() {
                           "transition-colors hover:bg-[var(--surface-secondary)]",
                           canExpand && "cursor-pointer",
                         )}
-                        onClick={canExpand ? () => togglePrompt(key) : undefined}
+                        onClick={canExpand ? () => togglePrompt(r) : undefined}
                         title={
                           canExpand
                             ? isOpen
@@ -351,16 +377,58 @@ function QwenPanel() {
                           <td colSpan={7} className="px-4 pb-3 pt-0">
                             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                               <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-3">
-                                {t("calls.promptLabel")}
+                                {full?.text ? t("calls.fullPromptLabel") : t("calls.promptLabel")}
                               </span>
-                              {r.promptTruncated && (
-                                <span className="text-[11px] text-[var(--warning)]">
-                                  {t("calls.promptTruncated")}
+                              {full?.text && (
+                                <span className="text-[11px] text-ink-3">
+                                  {t("calls.promptChars", { n: full.text.length })}
                                 </span>
                               )}
+                              {r.promptTruncated && !full?.text && !full?.error && (
+                                <span className="text-[11px] text-[var(--warning)]">
+                                  {!r.promptFile
+                                    ? t("calls.promptTruncatedNoFile")
+                                    : full?.loading
+                                      ? t("calls.promptLoading")
+                                      : t("calls.promptTruncated")}
+                                </span>
+                              )}
+                              {full?.error && (
+                                <span className="inline-flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--danger)]">
+                                  {t("calls.promptLoadFailed", { error: full.error })}
+                                  {r.promptFile && (
+                                    <button
+                                      type="button"
+                                      className="underline transition-opacity hover:opacity-80"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void loadFullPrompt(key, r.promptFile!);
+                                      }}
+                                    >
+                                      {t("calls.promptRetry")}
+                                    </button>
+                                  )}
+                                </span>
+                              )}
+                              {r.promptTruncated &&
+                                r.promptFile &&
+                                !full?.loading &&
+                                !full?.text &&
+                                !full?.error && (
+                                  <button
+                                    type="button"
+                                    className="text-[11px] text-[var(--accent)] underline transition-opacity hover:opacity-80"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void loadFullPrompt(key, r.promptFile!);
+                                    }}
+                                  >
+                                    {t("calls.loadFullPrompt")}
+                                  </button>
+                                )}
                             </div>
-                            <pre className="mt-1.5 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[var(--surface-tertiary)] px-3 py-2.5 font-mono text-[11.5px] leading-relaxed text-ink-2">
-                              {r.prompt}
+                            <pre className="mt-1.5 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[var(--surface-tertiary)] px-3 py-2.5 font-mono text-[11.5px] leading-relaxed text-ink-2">
+                              {full?.text ?? r.prompt}
                             </pre>
                           </td>
                         </tr>
