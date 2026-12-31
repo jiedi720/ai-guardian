@@ -288,6 +288,15 @@ const DICT: Record<string, [string, string]> = {
     "llama-server on 127.0.0.1:8080 · start waits up to 60s for the port · shares 24 GB VRAM with ComfyUI (mutually exclusive).",
     "llama-server 监听 127.0.0.1:8080 · 启动最长等待端口 60 秒 · 与 ComfyUI 共享 24 GB 显存（互斥运行）。",
   ],
+  "svc.qwenContextLabel": ["Context", "上下文窗口"],
+  "svc.qwenContextTitle": [
+    "Qwen4 context window (-c). Applied on the next Qwen4 start. Reference speed measured on RTX 4090 24GB with a 20K-token prompt and q8_0 KV cache.",
+    "Qwen4 上下文窗口（-c），下次启动 Qwen4 时生效。参考速度为本机 RTX 4090 24GB、20K token 提示词、q8_0 KV 缓存实测。",
+  ],
+  "svc.qwenContextOption": [
+    "{label} · {tokens} tok · Prompt {prompt} / Gen {gen} tok/s",
+    "{label} · {tokens} tok · 提示词 {prompt} / 生成 {gen} tok/s",
+  ],
   "svc.comfyHint": [
     "ComfyUI on 127.0.0.1:8188 · start waits up to 90s for the port · shares 24 GB VRAM with Qwen4 (mutually exclusive).",
     "ComfyUI 监听 127.0.0.1:8188 · 启动最长等待端口 90 秒 · 与 Qwen4 共享 24 GB 显存（互斥运行）。",
