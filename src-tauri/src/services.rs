@@ -338,8 +338,10 @@ impl ServiceManager {
             .arg("on")
             .arg("--fit-target")
             .arg("2048")
+            // 上下文上限：模型支持 1M（1048576 tokens）；本机 24GB 显存 + 128GB 内存下
+            // 配合 --fit on / --lazy-mode on 可正常加载并运行（超出显存部分自动回落到内存）
             .arg("-c")
-            .arg("65536")
+            .arg("1048576")
             .arg("-np")
             .arg("1")
             .arg("--jinja")
