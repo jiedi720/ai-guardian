@@ -13,7 +13,7 @@
 use anyhow::{anyhow, Context, Result};
 use std::ffi::OsStr;
 use std::net::TcpStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -244,6 +244,11 @@ impl ServiceManager {
         vec!["-c".to_string(), self.qwen_context().to_string()]
     }
 
+    /// Qwen4 视觉投影启动参数：模型目录存在 mmproj 文件时返回 `--mmproj <path>`，否则为空。
+    pub fn qwen_mmproj_args(&self) -> Vec<String> {
+        qwen_mmproj_args_for(&self.qwen4_model)
+    }
+
     /// 生成 ComfyUI 启动参数（不含 `main.py`）：默认开启 SageAttention，
     /// 稳定模式开启时追加 `--disable-dynamic-vram`，配置了输出目录时追加 `--output-directory`。
     pub fn comfy_launch_args(&self) -> Vec<String> {
@@ -351,8 +356,8 @@ impl ServiceManager {
         let _ = std::fs::remove_dir_all(&self.qwen4_prompts_dir);
         std::fs::create_dir_all(&self.qwen4_prompts_dir)
             .with_context(|| format!("创建 Qwen4 提示词目录失败: {}", self.qwen4_prompts_dir))?;
-        let child = hidden_command(&self.qwen4_exe)
-            .current_dir(r"C:\AI\llama.cpp")
+        let mut cmd = hidden_command(&self.qwen4_exe);
+        cmd.current_dir(r"C:\AI\llama.cpp")
             .arg("-m")
             .arg(&self.qwen4_model)
             .arg("-a")
@@ -387,7 +392,13 @@ impl ServiceManager {
             .arg("--no-warmup")
             // 将每次请求的完整提示词写入独立文件，供「调用记录」页面展示
             .arg("--log-prompts-dir")
-            .arg(&self.qwen4_prompts_dir)
+            .arg(&self.qwen4_prompts_dir);
+        // 模型目录存在视觉投影文件（mmproj*.gguf）时自动加载，使 llama-server 支持图片输入；
+        // 不存在时保持纯文本模式（收到图片请求会返回 image input is not supported）
+        for arg in self.qwen_mmproj_args() {
+            cmd.arg(arg);
+        }
+        let child = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log_err))
@@ -707,6 +718,42 @@ impl ServiceManager {
 // ---------------------------------------------------------------------- 底层工具
 
 /// 判断某 TCP 端口是否有进程在 LISTEN。
+/// 在模型文件所在目录中查找多模态视觉投影文件（文件名以 `mmproj` 开头、扩展名为 `.gguf`，忽略大小写）。
+/// 找到时返回按文件名排序的第一个完整路径（如 `mmproj-Qwen4-35B-A3B-F16.gguf`），找不到返回 None。
+pub fn find_qwen_mmproj(model_path: &str) -> Option<String> {
+    let dir = Path::new(model_path).parent()?;
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| {
+            let name_ok = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.to_ascii_lowercase().starts_with("mmproj"))
+                .unwrap_or(false);
+            let ext_ok = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("gguf"))
+                .unwrap_or(false);
+            name_ok && ext_ok && path.is_file()
+        })
+        .collect();
+    found.sort();
+    found
+        .into_iter()
+        .next()
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+/// 构造指定模型路径对应的 Qwen4 视觉投影启动参数：存在 mmproj 时返回 `--mmproj <path>`，否则返回空。
+pub fn qwen_mmproj_args_for(model_path: &str) -> Vec<String> {
+    match find_qwen_mmproj(model_path) {
+        Some(path) => vec!["--mmproj".to_string(), path],
+        None => Vec::new(),
+    }
+}
+
 fn is_port_listening(port: u16) -> bool {
     TcpStream::connect_timeout(
         &format!("127.0.0.1:{port}").parse().unwrap(),

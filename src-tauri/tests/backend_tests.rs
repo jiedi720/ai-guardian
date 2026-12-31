@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use ai_guardian_lib::models::*;
 use ai_guardian_lib::monitor::{parse_compute_apps, GpuProcess, GpuSnapshot};
-use ai_guardian_lib::services::{ServiceId, ServiceManager, ServiceStatus};
+use ai_guardian_lib::services::{
+    find_qwen_mmproj, qwen_mmproj_args_for, ServiceId, ServiceManager, ServiceStatus,
+};
 use ai_guardian_lib::state::{classify_service, MonitorState, ProbeFailure};
 
 /// 构造测试用状态中心（英文界面，便于断言后台活动日志文案）。
@@ -1029,6 +1031,48 @@ fn qwen_context_settings_and_launch_args() {
     assert_eq!(shared.qwen_context(), 256_000);
     assert_eq!(shared.qwen_context_args(), vec!["-c", "256000"]);
     assert_eq!(state.settings().qwen_context, 256_000);
+}
+
+/// Qwen4 视觉投影自动检测：模型目录存在 mmproj*.gguf 时返回 `--mmproj <path>`，
+/// 不存在时返回空参数（纯文本模式）；非 mmproj 文件与其他扩展名被忽略。
+#[test]
+fn qwen_mmproj_auto_detection() {
+    let dir = std::env::temp_dir().join(format!("ai-guardian-mmproj-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let model = dir.join("model-00001-of-00002.gguf");
+    std::fs::write(&model, b"x").unwrap();
+    let model_path = model.to_string_lossy().to_string();
+
+    // 只有模型文件时：不加载视觉投影
+    assert_eq!(find_qwen_mmproj(&model_path), None);
+    assert!(qwen_mmproj_args_for(&model_path).is_empty());
+
+    // 同目录存在非 mmproj 的 gguf 与 mmproj 的其他扩展名文件：仍视为无视觉投影
+    std::fs::write(dir.join("other.gguf"), b"x").unwrap();
+    std::fs::write(dir.join("mmproj-notes.txt"), b"x").unwrap();
+    assert_eq!(find_qwen_mmproj(&model_path), None);
+
+    // 放入大写扩展名的 mmproj 文件后自动识别并返回 --mmproj 参数
+    let proj = dir.join("mmproj-Qwen4-35B-A3B-F16.GGUF");
+    std::fs::write(&proj, b"x").unwrap();
+    let args = qwen_mmproj_args_for(&model_path);
+    assert_eq!(args.len(), 2);
+    assert_eq!(args[0], "--mmproj");
+    assert_eq!(args[1], proj.to_string_lossy());
+    assert_eq!(
+        find_qwen_mmproj(&model_path),
+        Some(proj.to_string_lossy().to_string())
+    );
+
+    // 多个 mmproj 时按文件名排序取第一个
+    let proj2 = dir.join("mmproj-Qwen4-35B-A3B-BF16.gguf");
+    std::fs::write(&proj2, b"x").unwrap();
+    let args = qwen_mmproj_args_for(&model_path);
+    assert_eq!(args.len(), 2);
+    assert_eq!(args[1], proj2.to_string_lossy());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Qwen4 完整提示词读取：仅允许 12 位数字命名的 .txt 文件，路径穿越与非法文件名被拒绝。
