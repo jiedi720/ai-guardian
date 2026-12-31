@@ -72,6 +72,50 @@ function recentMonthKeys(n: number): string[] {
   return out;
 }
 
+/** 解析后的一条对话消息（来自模型实际收到的 ChatML 文本） */
+interface ChatMessage {
+  role: string;
+  content: string;
+}
+
+/**
+ * 把 llama-server 记录的 ChatML 提示词文本解析为调用方发送的消息列表。
+ * 按 `<|im_start|>role` 分段并去除尾部 `<|im_end|>` 标记；不含 ChatML 标记时返回空数组。
+ */
+function parseChatMessages(text: string): ChatMessage[] {
+  const re = /<\|im_start\|>[ \t]*([^\r\n]+)\r?\n/g;
+  const starts = [...text.matchAll(re)];
+  if (starts.length === 0) return [];
+  const out: ChatMessage[] = [];
+  for (let i = 0; i < starts.length; i += 1) {
+    const m = starts[i];
+    const contentStart = (m.index ?? 0) + m[0].length;
+    const contentEnd = i + 1 < starts.length ? (starts[i + 1].index ?? text.length) : text.length;
+    const content = text
+      .slice(contentStart, contentEnd)
+      .replace(/<\|im_end\|>\s*$/, "")
+      .trim();
+    out.push({ role: m[1].trim().toLowerCase(), content });
+  }
+  return out;
+}
+
+/** 消息角色 → 徽标配色类名 */
+function roleBadgeClass(role: string): string {
+  switch (role) {
+    case "user":
+      return "bg-[var(--accent-soft)] text-[var(--accent)]";
+    case "assistant":
+      return "bg-[var(--success-soft)] text-[var(--success)]";
+    case "tool":
+      return "bg-[var(--warning-soft)] text-[var(--warning)]";
+    case "system":
+      return "bg-[var(--surface-hover)] text-ink-2";
+    default:
+      return "bg-[var(--surface-hover)] text-ink-3";
+  }
+}
+
 /** 生成一条 Qwen 记录的稳定 key（轮询刷新时新记录插到最前，索引会变，需用内容特征定位） */
 function qwenRowKey(r: QwenCallRecord): string {
   return `${r.atMs ?? "na"}-${r.totalTokens}-${Math.round(r.totalMs)}`;
@@ -211,6 +255,10 @@ function QwenPanel() {
   >({});
   // 累计生成 tokens 柱状图的时间粒度：按天（近 7 天）/ 按月（近 6 个月）
   const [usageRange, setUsageRange] = useState<"day" | "month">("day");
+  // 每条记录的提示词展示方式：messages（解析后的调用方消息，默认）/ raw（原始 ChatML 文本）
+  const [promptView, setPromptView] = useState<Record<string, "messages" | "raw">>({});
+  // 单条消息的展开 / 收起覆盖状态（key 为 `${记录key}:${消息序号}`）
+  const [msgOpen, setMsgOpen] = useState<Record<string, boolean>>({});
   // 组件是否仍挂载（避免卸载后异步 setState）
   const aliveRef = useRef(true);
 
@@ -480,6 +528,11 @@ function QwenPanel() {
                   const canExpand = r.prompt != null;
                   const isOpen = canExpand && expanded.has(key);
                   const full = fullPrompts[key];
+                  // 仅当拿到未截断的完整文本（或本身未截断）时才解析消息，避免展示残缺的系统提示片段
+                  const promptText = full?.text ?? r.prompt ?? "";
+                  const parsedMessages =
+                    full?.text || !r.promptTruncated ? parseChatMessages(promptText) : [];
+                  const view = promptView[key] ?? "messages";
                   return (
                     <Fragment key={key}>
                       <tr
@@ -529,7 +582,11 @@ function QwenPanel() {
                           <td colSpan={7} className="px-4 pb-3 pt-0">
                             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                               <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-3">
-                                {full?.text ? t("calls.fullPromptLabel") : t("calls.promptLabel")}
+                                {parsedMessages.length > 0 && view === "messages"
+                                  ? t("calls.promptViewMessages")
+                                  : full?.text
+                                    ? t("calls.fullPromptLabel")
+                                    : t("calls.promptLabel")}
                               </span>
                               {full?.text && (
                                 <span className="text-[11px] text-ink-3">
@@ -578,10 +635,117 @@ function QwenPanel() {
                                     {t("calls.loadFullPrompt")}
                                   </button>
                                 )}
+                              {parsedMessages.length > 0 && (
+                                <div
+                                  className="ml-auto inline-flex items-center gap-0.5 rounded-[8px] bg-[var(--surface-tertiary)] p-0.5"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  {(["messages", "raw"] as const).map((mode) => (
+                                    <button
+                                      key={mode}
+                                      type="button"
+                                      onClick={() =>
+                                        setPromptView((prev) => ({ ...prev, [key]: mode }))
+                                      }
+                                      className={cn(
+                                        "rounded-[6px] px-2 py-1 text-[11px] font-medium transition-colors",
+                                        view === mode
+                                          ? "bg-[var(--accent)] font-semibold text-[#0b1020]"
+                                          : "text-ink-2 hover:bg-[var(--surface-hover)] hover:text-ink",
+                                      )}
+                                    >
+                                      {t(
+                                        mode === "messages"
+                                          ? "calls.promptViewMessages"
+                                          : "calls.promptViewRaw",
+                                      )}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
                             </div>
-                            <pre className="mt-1.5 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[var(--surface-tertiary)] px-3 py-2.5 font-mono text-[11.5px] leading-relaxed text-ink-2">
-                              {full?.text ?? r.prompt}
-                            </pre>
+                            {parsedMessages.length > 0 && view === "messages" ? (
+                              <>
+                                <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-ink-3">
+                                  <span>
+                                    {t("calls.promptMessagesCount", {
+                                      n: parsedMessages.length,
+                                    })}
+                                  </span>
+                                  <span>·</span>
+                                  <span>{t("calls.promptParseHint")}</span>
+                                </div>
+                                <div
+                                  className="mt-1.5 max-h-96 space-y-1.5 overflow-auto rounded-lg bg-[var(--surface-tertiary)] p-2"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  {[...parsedMessages].reverse().map((msg, revIdx) => {
+                                    const origIndex = parsedMessages.length - 1 - revIdx;
+                                    const msgKey = `${key}:${origIndex}`;
+                                    const long = msg.content.length > 1200;
+                                    // 默认展开用户消息与较短的助手消息，系统提示与工具结果默认折叠
+                                    const defaultOpen =
+                                      msg.role === "user" ||
+                                      (!["system", "tool"].includes(msg.role) && !long);
+                                    const openMsg = msgOpen[msgKey] ?? defaultOpen;
+                                    const roleKey = ["system", "user", "assistant", "tool"].includes(
+                                      msg.role,
+                                    )
+                                      ? msg.role
+                                      : "other";
+                                    return (
+                                      <div
+                                        key={msgKey}
+                                        className="rounded-[8px] bg-[var(--surface-secondary)] px-3 py-2"
+                                      >
+                                        <div className="flex items-center justify-between gap-2">
+                                          <div className="flex items-center gap-2">
+                                            <span
+                                              className={cn(
+                                                "rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.06em]",
+                                                roleBadgeClass(msg.role),
+                                              )}
+                                            >
+                                              {t(`calls.role.${roleKey}`)}
+                                            </span>
+                                            <span className="text-[10.5px] text-ink-3 tabular">
+                                              {t("calls.promptChars", { n: msg.content.length })}
+                                            </span>
+                                          </div>
+                                          <button
+                                            type="button"
+                                            className="rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent)] transition-colors hover:bg-[var(--accent-soft)]"
+                                            onClick={() =>
+                                              setMsgOpen((prev) => ({
+                                                ...prev,
+                                                [msgKey]: !openMsg,
+                                              }))
+                                            }
+                                          >
+                                            {openMsg
+                                              ? t("calls.msgCollapse")
+                                              : t("calls.msgExpand")}
+                                          </button>
+                                        </div>
+                                        {openMsg ? (
+                                          <pre className="mt-1.5 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-relaxed text-ink-2">
+                                            {msg.content}
+                                          </pre>
+                                        ) : (
+                                          <p className="mt-1 truncate font-mono text-[11px] text-ink-3">
+                                            {msg.content.replace(/\s+/g, " ").slice(0, 160)}
+                                          </p>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </>
+                            ) : (
+                              <pre className="mt-1.5 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[var(--surface-tertiary)] px-3 py-2.5 font-mono text-[11.5px] leading-relaxed text-ink-2">
+                                {full?.text ?? r.prompt}
+                              </pre>
+                            )}
                           </td>
                         </tr>
                       )}
