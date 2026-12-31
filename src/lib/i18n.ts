@@ -297,6 +297,10 @@ const DICT: Record<string, [string, string]> = {
     "{label} · {tokens} tokens · Prompt {prompt} tok/s · Gen {gen} tok/s",
     "{label} · {tokens} tokens · 提示词 {prompt} tok/s · 生成 {gen} tok/s",
   ],
+  "svc.qwenContextColTier": ["Tier", "档位"],
+  "svc.qwenContextColTokens": ["Tokens", "tokens"],
+  "svc.qwenContextColPrompt": ["Prompt tok/s", "提示词 tok/s"],
+  "svc.qwenContextColGen": ["Gen tok/s", "生成 tok/s"],
   "svc.comfyHint": [
     "ComfyUI on 127.0.0.1:8188 · start waits up to 90s for the port · shares 24 GB VRAM with Qwen4 (mutually exclusive).",
     "ComfyUI 监听 127.0.0.1:8188 · 启动最长等待端口 90 秒 · 与 Qwen4 共享 24 GB 显存（互斥运行）。",

@@ -97,7 +97,7 @@ AI-Guardian/
 
 ## 设置
 
-- `autoRefresh`、`gpuIntervalMs`（500–60000）、`probeIntervalMs`（500–60000）、`theme`（`dark` / `light` / `system`）、`animations`、`language`（`zh` 简体中文，默认 / `en` English）、`remoteEnabled`（默认 `false`）、`remotePort`（1024–65535，默认 `18790`）、`remoteToken`（开启远程控制时自动生成）、`comfyStableMode`（ComfyUI 稳定模式，默认 `false`）、`comfyOutputDir`（ComfyUI 生成输出目录，空字符串表示使用 ComfyUI 默认目录，非空必须是绝对路径，否则返回 `INVALID_SETTINGS`）、`qwenContext`（Qwen4 启动上下文档位，默认 `768000` 即 750K，仅允许预设档位 `196608 / 262144 / 393216 / 512000 / 614400 / 716800 / 768000 / 819200 / 921600 / 1024000 / 1048576`，否则返回 `INVALID_SETTINGS`）。
+- `autoRefresh`、`gpuIntervalMs`（500–60000）、`probeIntervalMs`（500–60000）、`theme`（`dark` / `light` / `system`）、`animations`、`language`（`zh` 简体中文，默认 / `en` English）、`remoteEnabled`（默认 `false`）、`remotePort`（1024–65535，默认 `18790`）、`remoteToken`（开启远程控制时自动生成）、`comfyStableMode`（ComfyUI 稳定模式，默认 `false`）、`comfyOutputDir`（ComfyUI 生成输出目录，空字符串表示使用 ComfyUI 默认目录，非空必须是绝对路径，否则返回 `INVALID_SETTINGS`）、`qwenContext`（Qwen4 启动上下文档位，默认 `768000` 即 750K，仅允许预设档位 `256000 / 512000 / 768000 / 1048576` 即 250K / 500K / 750K / 1M，否则返回 `INVALID_SETTINGS`）。
 - `theme: "system"` 时前端监听 `prefers-color-scheme` 跟随 Windows 深浅色实时切换，并同步 Tauri 原生标题栏主题；后端活动日志文案也随 `language` 切换。
 - 持久化位置：`%APPDATA%\com.aiguardian.desktop\settings.json`（由后端写入，不创建 `.env`）。
 - 窗口圆角：Windows 11 通过 `DwmSetWindowAttribute(DWMWA_WINDOW_CORNER_PREFERENCE)` 启用 DWM 原生圆角；Windows 10 自动回退为 `SetWindowRgn` 圆角区域（10 逻辑像素、按 DPI 缩放，最大化时取消裁剪，缩放时重建）。所有后台子进程（`nvidia-smi` / `netstat` / `taskkill` / `llama-server` / `python`）均以 `CREATE_NO_WINDOW` 启动，不弹出黑色控制台窗口。
@@ -105,20 +105,13 @@ AI-Guardian/
 - ComfyUI 启动流程与 `C:\AI\ComfyUI\launchers\启动 MiniMax H3 (Sage加速).bat` 一致：关闭 Kryptex 挖矿进程 → 清理并拉起 `h3_auto_free.py`（任务后自动 `/free` 释放显存）与 `h3_open_when_ready.py`（就绪后打开浏览器）→ venv python 运行 `main.py --listen 127.0.0.1 --port 8188 --use-sage-attention`，输出写入 `C:\AI\ComfyUI\logs\ai-guardian-comfyui.log`。
 - ComfyUI 稳定模式（设置 → ComfyUI 启动选项，默认关闭）：开启后启动参数追加 `--disable-dynamic-vram`，走传统模型加载路径，规避 ComfyUI 0.47 + comfy-aimdo 0.6.2 的 Dynamic VRAM 在加载 MiniMax H3 文本编码器（`MiniMaxH3TEModel_`）时偶发的原生 `access violation` 崩溃（`model_patcher.py` 的 `load(for_dynamic=True)` → `partially_load`）。代价是生成耗时增加约 1 分钟（2 步诊断工作流实测 54–61s → 116s），修改后需重启 ComfyUI 生效；稳定模式仅改变本次启动参数，不修改 ComfyUI 自身文件。
 - Qwen4 运行日志：llama-server 的 stdout/stderr 写入 `C:\AI\llama.cpp\logs\ai-guardian-qwen4.log`（每次启动清空重写），其中包含每个 HTTP 请求（如 `POST /v1/chat/completions`）的调用记录与耗时；AI 服务页每张卡片提供「打开日志」按钮在资源管理器中定位日志文件。
-- Qwen4 上下文长度：模型（`qwen4exp`）GGUF 元数据声明原生支持 1M（`context_length = 1048576`），启动参数 `-c` 由设置项 `qwenContext` 决定（默认 `768000` 即 750K，`-np 1` 单槽位）。设置页「Qwen4 启动选项 → 上下文窗口」与 AI 服务页 Qwen4 卡片「启动」按钮旁的下拉菜单均提供 11 个预设档位（下拉项附带实测参考速度），选择后写入 `settings.json`，下次启动 Qwen4 时以 `-c <档位>` 生效。本机 RTX 4090 24GB + 128GB 内存下配合 `--fit on --fit-target 2048`、`--load-mode mmap`、`--lazy-mode on`、`--flash-attn on`、q8_0 KV 缓存，实测各档位参考速度如下（20,034 token 英文提示词、生成 48 token、ComfyUI 未运行、显存占用约 23GB，实际约有 ±10% 波动）：
+- Qwen4 上下文长度：模型（`qwen4exp`）GGUF 元数据声明原生支持 1M（`context_length = 1048576`），启动参数 `-c` 由设置项 `qwenContext` 决定（默认 `768000` 即 750K，`-np 1` 单槽位）。设置页「Qwen4 启动选项 → 上下文窗口」与 AI 服务页 Qwen4 卡片「启动」按钮旁的下拉菜单均提供 4 个预设档位（每 250K 一档，下拉项附带实测参考速度），选择后写入 `settings.json`，下次启动 Qwen4 时以 `-c <档位>` 生效。本机 RTX 4090 24GB + 128GB 内存下配合 `--fit on --fit-target 2048`、`--load-mode mmap`、`--lazy-mode on`、`--flash-attn on`、q8_0 KV 缓存，实测各档位参考速度如下（20,034 token 英文提示词、生成 48 token、ComfyUI 未运行、显存占用约 23GB，实际约有 ±10% 波动；250K 档按 256K 上下文的实测结果给出）：
 
 | 档位 | tokens | 提示词处理 (tok/s) | 生成 (tok/s) |
 | --- | --- | --- | --- |
-| 192K | 196608 | 1377 | 55 |
-| 256K | 262144 | 1126 | 50 |
-| 384K | 393216 | 818 | 45 |
+| 250K | 256000 | 1126 | 50 |
 | 500K | 512000 | 662 | 40 |
-| 600K | 614400 | 599 | 37 |
-| 700K | 716800 | 546 | 33 |
 | 750K（默认） | 768000 | 552 | 33 |
-| 800K | 819200 | 520 | 31 |
-| 900K | 921600 | 492 | 27 |
-| 1000K | 1024000 | 475 | 26 |
 | 1M | 1048576 | 463 | 26 |
 
   请求超过 `-c` 上限会被 llama-server 拒绝并返回 `request (N tokens) exceeds the available context size`，此类失败请求不会出现在调用记录中。

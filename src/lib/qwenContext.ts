@@ -10,18 +10,11 @@ export interface QwenContextTier {
   genTps: number;
 }
 
-/** 全部可选档位（顺序与后端一致，按上下文从小到大） */
+/** 全部可选档位（每 250K 一档，顺序与后端一致，按上下文从小到大） */
 export const QWEN_CONTEXT_TIERS: QwenContextTier[] = [
-  { tokens: 196608, label: "192K", promptTps: 1377, genTps: 55 },
-  { tokens: 262144, label: "256K", promptTps: 1126, genTps: 50 },
-  { tokens: 393216, label: "384K", promptTps: 818, genTps: 45 },
+  { tokens: 256000, label: "250K", promptTps: 1126, genTps: 50 },
   { tokens: 512000, label: "500K", promptTps: 662, genTps: 40 },
-  { tokens: 614400, label: "600K", promptTps: 599, genTps: 37 },
-  { tokens: 716800, label: "700K", promptTps: 546, genTps: 33 },
   { tokens: 768000, label: "750K", promptTps: 552, genTps: 33 },
-  { tokens: 819200, label: "800K", promptTps: 520, genTps: 31 },
-  { tokens: 921600, label: "900K", promptTps: 492, genTps: 27 },
-  { tokens: 1024000, label: "1000K", promptTps: 475, genTps: 26 },
   { tokens: 1048576, label: "1M", promptTps: 463, genTps: 26 },
 ];
 

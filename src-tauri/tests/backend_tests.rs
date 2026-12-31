@@ -981,7 +981,7 @@ fn qwen_context_settings_and_launch_args() {
     mgr.set_qwen_context(1_048_576);
     assert_eq!(mgr.qwen_context_args(), vec!["-c", "1048576"]);
 
-    // 校验：所有预设档位均通过，非档位值被拒绝
+    // 校验：预设档位（每 250K 一档）均通过，非档位值被拒绝
     for &tier in QWEN_CONTEXT_TIERS {
         let ok = Settings {
             qwen_context: tier,
@@ -990,7 +990,7 @@ fn qwen_context_settings_and_launch_args() {
         .validate();
         assert!(ok.is_ok(), "档位 {tier} 应合法");
     }
-    for bad in [0u32, 500_000, 1_000_000, 2_000_000] {
+    for bad in [0u32, 393_216, 500_000, 1_000_000, 2_000_000] {
         let res = Settings {
             qwen_context: bad,
             ..Settings::default()
@@ -1005,11 +1005,11 @@ fn qwen_context_settings_and_launch_args() {
 
     // 序列化为 camelCase，旧版 settings.json 缺字段时默认 750K
     let v = serde_json::to_value(Settings {
-        qwen_context: 262_144,
+        qwen_context: 256_000,
         ..Settings::default()
     })
     .unwrap();
-    assert_eq!(v["qwenContext"], 262_144);
+    assert_eq!(v["qwenContext"], 256_000);
     let old = r#"{"autoRefresh":true,"gpuIntervalMs":2000,"probeIntervalMs":2000,"theme":"dark","animations":true,"language":"zh"}"#;
     let parsed: Settings = serde_json::from_str(old).unwrap();
     assert_eq!(parsed.qwen_context, 768_000);
@@ -1019,11 +1019,11 @@ fn qwen_context_settings_and_launch_args() {
     let state = MonitorState::new(
         Arc::clone(&shared),
         Settings {
-            qwen_context: 393_216,
+            qwen_context: 256_000,
             ..Settings::default()
         },
     );
-    assert_eq!(shared.qwen_context(), 393_216);
-    assert_eq!(shared.qwen_context_args(), vec!["-c", "393216"]);
-    assert_eq!(state.settings().qwen_context, 393_216);
+    assert_eq!(shared.qwen_context(), 256_000);
+    assert_eq!(shared.qwen_context_args(), vec!["-c", "256000"]);
+    assert_eq!(state.settings().qwen_context, 256_000);
 }

@@ -26,7 +26,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { useDashboard } from "@/hooks/useDashboard";
-import { QWEN_CONTEXT_TIERS } from "@/lib/qwenContext";
+import { QwenContextSelect } from "@/components/services/QwenContextSelect";
 import { openComfyOutput, openComfyuiPage, openServiceLog } from "@/lib/tauri";
 import { cn, normalizeError, serviceStateLabel, serviceStateTone } from "@/lib/utils";
 import type { ServiceActionState, ServiceStatusDto } from "@/types";
@@ -99,7 +99,7 @@ export function ServiceDetail({
   onStop: () => void;
   delay?: number;
 }) {
-  const { lang, t, comfyProgress, settings, saveSettings } = useDashboard();
+  const { lang, t, comfyProgress } = useDashboard();
   const Icon = serviceIcon(service.id);
   const tone = serviceStateTone(service.state);
   const pending = resolvePending(service, action);
@@ -192,34 +192,7 @@ export function ServiceDetail({
                 size="default"
               />
             </div>
-            {service.id === "qwen4" && (
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] text-ink-3">{t("svc.qwenContextLabel")}</span>
-                <div className="relative">
-                  <select
-                    value={settings.qwenContext}
-                    title={t("svc.qwenContextTitle")}
-                    aria-label={t("settings.qwenContextAria")}
-                    onChange={(e) =>
-                      void saveSettings({ qwenContext: Number(e.target.value) }).catch(() => {})
-                    }
-                    className="h-8 w-[340px] max-w-full cursor-pointer appearance-none rounded-[8px] border border-[var(--border-subtle)] bg-[var(--surface-tertiary)] pl-2.5 pr-7 text-[12px] text-ink outline-none tabular focus:border-[var(--accent)]"
-                  >
-                    {QWEN_CONTEXT_TIERS.map((tier) => (
-                      <option key={tier.tokens} value={tier.tokens}>
-                        {t("svc.qwenContextOption", {
-                          label: tier.label,
-                          tokens: tier.tokens,
-                          prompt: tier.promptTps,
-                          gen: tier.genTps,
-                        })}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown className="pointer-events-none absolute right-2 top-1/2 size-3.5 -translate-y-1/2 text-ink-3" />
-                </div>
-              </div>
-            )}
+            {service.id === "qwen4" && <QwenContextSelect />}
             <Button
               variant="ghost"
               size="sm"

@@ -326,12 +326,9 @@ pub struct Settings {
     pub qwen_context: u32,
 }
 
-/// Qwen4 可选上下文档位（tokens）：192K / 256K / 384K / 500K / 600K / 700K / 750K / 800K / 900K / 1000K / 1M。
+/// Qwen4 可选上下文档位（tokens）：250K / 500K / 750K / 1M（每 250K 一档）。
 /// 模型原生支持到 1M（1048576），本机 24GB 显存 + 128GB 内存下各档位配合 `--fit on` 均可加载运行。
-pub const QWEN_CONTEXT_TIERS: &[u32] = &[
-    196_608, 262_144, 393_216, 512_000, 614_400, 716_800, 768_000, 819_200, 921_600, 1_024_000,
-    1_048_576,
-];
+pub const QWEN_CONTEXT_TIERS: &[u32] = &[256_000, 512_000, 768_000, 1_048_576];
 
 /// 默认 Qwen4 上下文档位：750K（750 × 1024 = 768000 tokens）。
 pub const QWEN_CONTEXT_DEFAULT: u32 = 768_000;
