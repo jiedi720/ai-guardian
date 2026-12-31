@@ -567,8 +567,24 @@ pub struct QwenUsageTotals {
     pub total_tokens: u64,
 }
 
+/// Qwen4 单个时间桶（按天或按月）的 token 用量统计。
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct QwenUsageBucket {
+    /// 时间键：按天为 YYYY-MM-DD，按月为 YYYY-MM
+    pub period: String,
+    /// 该时段完成的请求数
+    pub requests: u64,
+    /// 提示词（prefill）token 数
+    pub prompt_tokens: u64,
+    /// 生成 token 数
+    pub generated_tokens: u64,
+    /// 总 token 数（提示词 + 生成）
+    pub total_tokens: u64,
+}
+
 /// `get_qwen_call_logs` 返回：日志文件路径、最后写入时间、调用记录（最新在前，最多 200 条）
-/// 与跨重启累计的 token 统计。
+/// 与跨重启累计的 token 统计（累计值、每日用量、每月用量）。
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct QwenCallLogsDto {
@@ -576,6 +592,10 @@ pub struct QwenCallLogsDto {
     pub updated_at_ms: Option<u64>,
     pub records: Vec<QwenCallRecord>,
     pub totals: QwenUsageTotals,
+    /// 按本地日期（YYYY-MM-DD）汇总的每日用量（按日期升序）
+    pub daily: Vec<QwenUsageBucket>,
+    /// 按本地月份（YYYY-MM）汇总的每月用量（按月升序）
+    pub monthly: Vec<QwenUsageBucket>,
 }
 
 // ----------------------------------------------------------------- ComfyUI 生成记录 DTO
@@ -737,25 +757,101 @@ extern "system" {
     fn GetLocalTime(lp_system_time: *mut SystemTime);
 }
 
+/// 构造全零的 Windows SYSTEMTIME（供 GetLocalTime 填充）。
+fn zero_system_time() -> SystemTime {
+    SystemTime {
+        year: 0,
+        month: 0,
+        day_of_week: 0,
+        day: 0,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        milliseconds: 0,
+    }
+}
+
 /// 当前本地时间，格式 HH:MM:SS。
 pub fn now_hms() -> String {
     #[cfg(windows)]
     {
-        let mut st = SystemTime {
-            year: 0,
-            month: 0,
-            day_of_week: 0,
-            day: 0,
-            hour: 0,
-            minute: 0,
-            second: 0,
-            milliseconds: 0,
-        };
+        let mut st = zero_system_time();
         unsafe { GetLocalTime(&mut st) };
         format!("{:02}:{:02}:{:02}", st.hour, st.minute, st.second)
     }
     #[cfg(not(windows))]
     {
         "00:00:00".to_string()
+    }
+}
+
+/// 当前本地时区相对 UTC 的偏移毫秒数（Windows 下用本地时间与 UTC 时间差计算，取整到分钟；非 Windows 返回 0）。
+fn local_utc_offset_ms() -> i64 {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct FileTime {
+            low: u32,
+            high: u32,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn SystemTimeToFileTime(
+                lp_system_time: *const SystemTime,
+                lp_file_time: *mut FileTime,
+            ) -> i32;
+        }
+        let mut st = zero_system_time();
+        unsafe { GetLocalTime(&mut st) };
+        let mut ft = FileTime { low: 0, high: 0 };
+        if unsafe { SystemTimeToFileTime(&st, &mut ft) } != 0 {
+            let ticks = ((ft.high as i64) << 32) | ft.low as i64;
+            // FILETIME（1601-01-01 起的 100ns）→ Unix 毫秒
+            let local_as_utc_ms = ticks / 10_000 - 11_644_473_600_000;
+            let diff = local_as_utc_ms - now_ms() as i64;
+            return (diff / 60_000) * 60_000;
+        }
+        0
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
+/// 公历日期换算：自 1970-01-01 起的天数 → (年, 月, 日)。
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// 把 Unix 毫秒时间戳转为本地日期字符串（YYYY-MM-DD），用于按天汇总 token 用量。
+pub fn local_date_from_ms(ms: u64) -> String {
+    let offset = local_utc_offset_ms();
+    let local_ms = ms as i64 + offset;
+    let days = local_ms.div_euclid(86_400_000);
+    let (y, m, d) = civil_from_days(days);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// 当前本地日期字符串（YYYY-MM-DD），直接取自系统本地时间。
+pub fn today_local_date() -> String {
+    #[cfg(windows)]
+    {
+        let mut st = zero_system_time();
+        unsafe { GetLocalTime(&mut st) };
+        format!("{:04}-{:02}-{:02}", st.year, st.month, st.day)
+    }
+    #[cfg(not(windows))]
+    {
+        local_date_from_ms(now_ms())
     }
 }

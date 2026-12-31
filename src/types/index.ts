@@ -220,12 +220,25 @@ export interface QwenUsageTotals {
   totalTokens: number;
 }
 
-/** `get_qwen_call_logs` 返回：日志路径、最后写入时间、调用记录（最新在前，最多 200 条）与累计 token 统计 */
+/** Qwen4 单个时间桶（按天 YYYY-MM-DD / 按月 YYYY-MM）的 token 用量 */
+export interface QwenUsageBucket {
+  period: string;
+  requests: number;
+  promptTokens: number;
+  generatedTokens: number;
+  totalTokens: number;
+}
+
+/** `get_qwen_call_logs` 返回：日志路径、最后写入时间、调用记录、累计 token 统计与每日 / 每月用量 */
 export interface QwenCallLogsDto {
   logPath: string;
   updatedAtMs: number | null;
   records: QwenCallRecord[];
   totals: QwenUsageTotals;
+  /** 按本地日期（YYYY-MM-DD）汇总的每日用量（升序） */
+  daily: QwenUsageBucket[];
+  /** 按本地月份（YYYY-MM）汇总的每月用量（升序） */
+  monthly: QwenUsageBucket[];
 }
 
 /** 单次 ComfyUI 工作流执行记录（来自 ComfyUI /history 并缓存到本地） */

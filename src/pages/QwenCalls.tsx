@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
-import { ChevronRight, FileText, ScrollText, Workflow } from "lucide-react";
+import { Activity, ChevronRight, FileText, ScrollText, Sparkles, Workflow } from "lucide-react";
 
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Badge } from "@/components/ui/badge";
@@ -30,6 +30,46 @@ function formatTps(tps: number | null): string {
 /** 整数 → 千分位文本（如 1234567 → 1,234,567） */
 function formatCount(n: number): string {
   return n.toLocaleString("en-US");
+}
+
+/** 大数 → 紧凑文本（如 180008 → 180K，1234567 → 1.23M），用于柱状图数值标签 */
+function compactCount(n: number): string {
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 1 : 2)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(n >= 100_000 ? 0 : 1)}K`;
+  return String(n);
+}
+
+/** Date → 本地日期键 YYYY-MM-DD */
+function localDateKey(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+/** 最近 n 天（含今天）的本地日期键，升序 */
+function recentDayKeys(n: number): string[] {
+  const out: string[] = [];
+  const today = new Date();
+  today.setHours(12, 0, 0, 0);
+  for (let i = n - 1; i >= 0; i -= 1) {
+    const d = new Date(today);
+    d.setDate(today.getDate() - i);
+    out.push(localDateKey(d));
+  }
+  return out;
+}
+
+/** 最近 n 个月（含本月）的月份键 YYYY-MM，升序 */
+function recentMonthKeys(n: number): string[] {
+  const out: string[] = [];
+  const now = new Date();
+  for (let i = n - 1; i >= 0; i -= 1) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    out.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`);
+  }
+  return out;
 }
 
 /** 生成一条 Qwen 记录的稳定 key（轮询刷新时新记录插到最前，索引会变，需用内容特征定位） */
@@ -169,6 +209,8 @@ function QwenPanel() {
   const [fullPrompts, setFullPrompts] = useState<
     Record<string, { loading?: boolean; text?: string; error?: string }>
   >({});
+  // 累计生成 tokens 柱状图的时间粒度：按天（近 7 天）/ 按月（近 6 个月）
+  const [usageRange, setUsageRange] = useState<"day" | "month">("day");
   // 组件是否仍挂载（避免卸载后异步 setState）
   const aliveRef = useRef(true);
 
@@ -201,6 +243,26 @@ function QwenPanel() {
   const records = data?.records ?? [];
   const latest = records[0] ?? null;
   const totals = data?.totals ?? null;
+
+  // 柱状图数据：按天取近 7 天，按月取近 6 个月（缺失时段补 0，保证坐标轴连续）
+  const usageKeys = usageRange === "day" ? recentDayKeys(7) : recentMonthKeys(6);
+  const usageLookup = new Map(
+    (usageRange === "day" ? (data?.daily ?? []) : (data?.monthly ?? [])).map((bucket) => [
+      bucket.period,
+      bucket,
+    ]),
+  );
+  const usageBars = usageKeys.map((key) => {
+    const bucket = usageLookup.get(key);
+    return {
+      key,
+      generated: bucket?.generatedTokens ?? 0,
+      prompt: bucket?.promptTokens ?? 0,
+      requests: bucket?.requests ?? 0,
+    };
+  });
+  const usageMax = Math.max(1, ...usageBars.map((bar) => bar.generated));
+  const usageTotal = usageBars.reduce((sum, bar) => sum + bar.generated, 0);
 
   /** 按提示词文件名从后端读取完整提示词（仅在展开被截断的记录时触发） */
   const loadFullPrompt = useCallback(async (key: string, file: string) => {
@@ -235,36 +297,126 @@ function QwenPanel() {
 
   return (
     <div className="space-y-3">
-      {/* 概览条：累计生成 tokens / 累计提示词 tokens / 累计请求 / 最近生成速度 / 日志更新时间 */}
+      {/* 累计生成 tokens：图标 + 大数字 + 按天/按月柱状图 */}
       <motion.div
         initial={{ opacity: 0, y: 4 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.2 }}
       >
+        <Card className="p-4 sm:p-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="flex size-10 shrink-0 items-center justify-center rounded-[12px] bg-[var(--accent-soft)] text-[var(--accent)]">
+                <Sparkles className="size-5" strokeWidth={1.9} />
+              </span>
+              <div className="min-w-0">
+                <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-3">
+                  {t("calls.usage.title")}
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-baseline gap-2">
+                  <span className="font-mono text-[28px] font-semibold leading-none text-ink tabular">
+                    {formatCount(totals?.generatedTokens ?? 0)}
+                  </span>
+                  <span className="text-[11px] text-ink-3">tokens</span>
+                </div>
+                <div className="mt-1 text-[11px] text-ink-3">
+                  {t("calls.usage.sub", {
+                    prompt: formatCount(totals?.promptTokens ?? 0),
+                    requests: formatCount(totals?.requests ?? 0),
+                  })}
+                </div>
+              </div>
+            </div>
+            <div className="inline-flex items-center gap-0.5 rounded-[9px] bg-[var(--surface-tertiary)] p-0.5">
+              {(["day", "month"] as const).map((range) => (
+                <button
+                  key={range}
+                  type="button"
+                  onClick={() => setUsageRange(range)}
+                  className={cn(
+                    "rounded-[7px] px-3 py-1.5 text-[12px] font-medium transition-colors",
+                    usageRange === range
+                      ? "bg-[var(--accent)] font-semibold text-[#0b1020]"
+                      : "text-ink-2 hover:bg-[var(--surface-hover)] hover:text-ink",
+                  )}
+                >
+                  {t(range === "day" ? "calls.usage.day" : "calls.usage.month")}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-4">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-3">
+              <span className="inline-flex items-center gap-1.5">
+                <Activity className="size-3" />
+                {t(usageRange === "day" ? "calls.usage.dayRange" : "calls.usage.monthRange")}
+              </span>
+              {usageTotal > 0 && (
+                <span>{t("calls.usage.rangeTotal", { n: formatCount(usageTotal) })}</span>
+              )}
+            </div>
+            <div className="flex h-32 items-end gap-1.5 sm:gap-2">
+              {usageBars.map((bar) => {
+                const pct =
+                  bar.generated > 0
+                    ? Math.max(4, Math.round((bar.generated / usageMax) * 100))
+                    : 0;
+                return (
+                  <div
+                    key={bar.key}
+                    className="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1"
+                  >
+                    <span className="flex h-3.5 items-end text-[10px] font-medium leading-none text-ink-3 tabular">
+                      {bar.generated > 0 ? compactCount(bar.generated) : ""}
+                    </span>
+                    <div className="flex min-h-0 w-full flex-1 items-end justify-center">
+                      <div
+                        title={t("calls.usage.barTitle", {
+                          period: bar.key,
+                          gen: formatCount(bar.generated),
+                          prompt: formatCount(bar.prompt),
+                          requests: formatCount(bar.requests),
+                        })}
+                        style={bar.generated > 0 ? { height: `${pct}%` } : undefined}
+                        className={cn(
+                          "w-full max-w-[46px] rounded-t-[5px]",
+                          bar.generated > 0
+                            ? "bg-[var(--accent)] transition-[height] duration-300 hover:opacity-80"
+                            : "h-[2px] bg-[var(--surface-hover)]",
+                        )}
+                      />
+                    </div>
+                    <span className="max-w-full truncate text-[10px] leading-none text-ink-3 tabular">
+                      {usageRange === "day" ? bar.key.slice(5) : bar.key}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+            {usageTotal === 0 && (
+              <p className="mt-2 text-[11px] text-ink-3">{t("calls.usage.empty")}</p>
+            )}
+          </div>
+        </Card>
+      </motion.div>
+
+      {/* 概览条：最近生成速度 / 最近调用 / 日志更新时间 */}
+      <motion.div
+        initial={{ opacity: 0, y: 4 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.2, delay: 0.05 }}
+      >
         <Card subtle className="flex flex-wrap divide-x divide-[var(--divider)] sm:flex-nowrap">
-          <StatCell
-            label={t("calls.stat.generated")}
-            value={formatCount(totals?.generatedTokens ?? 0)}
-            hint={t("calls.stat.generatedHint")}
-          />
-          <StatCell
-            label={t("calls.stat.prompt")}
-            value={formatCount(totals?.promptTokens ?? 0)}
-            hint={t("calls.stat.promptHint")}
-          />
-          <StatCell
-            label={t("calls.stat.total")}
-            value={formatCount(totals?.requests ?? 0)}
-            hint={t("calls.stat.totalHint")}
-          />
           <StatCell
             label={t("calls.stat.speed")}
             value={formatTps(latest?.evalTps ?? null)}
-            hint={
-              latest?.atMs != null
-                ? t("calls.stat.speedHintTime", { time: formatClock(latest.atMs) })
-                : t("calls.stat.speedHint")
-            }
+            hint={t("calls.stat.speedHint")}
+          />
+          <StatCell
+            label={t("calls.stat.last")}
+            value={latest?.atMs != null ? formatClock(latest.atMs) : "—"}
+            hint={t("calls.stat.lastHint")}
           />
           <StatCell
             label={t("calls.stat.updated")}

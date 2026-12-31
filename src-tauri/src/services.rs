@@ -20,9 +20,11 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::models::{
-    ApiError, ComfyCallLogsDto, ComfyCallRecord, QwenCallLogsDto, QwenCallRecord, QwenUsageTotals,
+    local_date_from_ms, now_ms, ApiError, ComfyCallLogsDto, ComfyCallRecord, QwenCallLogsDto,
+    QwenCallRecord, QwenUsageBucket, QwenUsageTotals,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Windows 下以隐藏控制台方式创建子进程命令：桌面 GUI 调用 netstat / taskkill /
 /// llama-server / python 等控制台程序时使用 CREATE_NO_WINDOW，避免弹出黑色控制台窗口。
@@ -553,14 +555,28 @@ impl ServiceManager {
             .map(|d| d.as_millis() as u64);
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let calls = parse_calls(&text);
+        // 按日志写入时间反推每条调用的发生时间（与 finalize_calls 的估算方式一致），用于按天/按月汇总
+        let anchor_ms = mtime_ms.unwrap_or_else(now_ms);
+        let last_elapsed = calls.last().map(|c| c.elapsed).unwrap_or(0.0);
+        let call_times: Vec<u64> = calls
+            .iter()
+            .map(|c| {
+                let back_ms = ((last_elapsed - c.elapsed).max(0.0) * 1000.0).round() as u64;
+                anchor_ms.saturating_sub(back_ms)
+            })
+            .collect();
         // 累计统计：加锁后读取统计文件、累加本次日志中新增的调用并写盘，避免并发轮询重复计数
-        let totals = {
+        let (totals, daily, monthly) = {
             let _guard = self.qwen_stats_lock.lock().unwrap();
             let mut store = load_qwen_usage_store(&self.qwen4_stats_file);
-            if store.accumulate(&text, &calls) {
+            if store.accumulate(&text, &calls, &call_times) {
                 save_qwen_usage_store(&self.qwen4_stats_file, &store);
             }
-            store.totals()
+            (
+                store.totals(),
+                store.daily_buckets(),
+                store.monthly_buckets(),
+            )
         };
         let records = match mtime_ms {
             Some(anchor) => {
@@ -574,6 +590,8 @@ impl ServiceManager {
             updated_at_ms: mtime_ms,
             records,
             totals,
+            daily,
+            monthly,
         }
     }
 
@@ -998,6 +1016,9 @@ struct QwenUsageStore {
     generated_tokens: u64,
     /// 累计总 token 数（提示词 + 生成）
     total_tokens: u64,
+    /// 按本地日期（YYYY-MM-DD）汇总的每日用量
+    #[serde(default)]
+    daily: BTreeMap<String, QwenUsageTotals>,
     /// 当前日志批次的指纹（日志首行），用于识别 llama-server 重启后重写的新日志
     #[serde(default)]
     run_marker: String,
@@ -1007,10 +1028,11 @@ struct QwenUsageStore {
 }
 
 impl QwenUsageStore {
-    /// 把当前日志中的调用增量累加到累计统计：同一批次只累加新增条数；
+    /// 把当前日志中的调用增量累加到累计统计与每日用量：同一批次只累加新增条数；
     /// 日志首行变化或条数回退（llama-server 重启后日志被清空重写）时从头开始计。
-    /// 返回累计统计是否发生变化（用于决定是否写盘）。
-    fn accumulate(&mut self, text: &str, calls: &[ParsedCall]) -> bool {
+    /// `times` 为与 `calls` 一一对应的调用发生时间（Unix 毫秒），用于归入本地日期桶。
+    /// 返回统计是否发生变化（用于决定是否写盘）。
+    fn accumulate(&mut self, text: &str, calls: &[ParsedCall], times: &[u64]) -> bool {
         let marker = qwen_log_run_marker(text);
         if marker.is_empty() {
             return false;
@@ -1020,17 +1042,39 @@ impl QwenUsageStore {
             self.run_marker = marker;
             self.run_counted = 0;
         }
-        if total <= self.run_counted {
-            return false;
+        let mut changed = false;
+        // 旧版统计文件没有每日数据：用当前批次已计数的调用补齐每日桶（不改动累计总数）
+        if self.daily.is_empty() && self.run_counted > 0 && total >= self.run_counted {
+            for (i, call) in calls[..self.run_counted].iter().enumerate() {
+                let at = times.get(i).copied().unwrap_or_else(now_ms);
+                self.add_daily_bucket(at, &call.record);
+            }
+            changed = true;
         }
-        for call in &calls[self.run_counted..] {
-            self.requests += 1;
-            self.prompt_tokens += call.record.prompt_tokens;
-            self.generated_tokens += call.record.eval_tokens;
-            self.total_tokens += call.record.total_tokens;
+        if total > self.run_counted {
+            for (i, call) in calls[self.run_counted..].iter().enumerate() {
+                let idx = self.run_counted + i;
+                let at = times.get(idx).copied().unwrap_or_else(now_ms);
+                self.requests += 1;
+                self.prompt_tokens += call.record.prompt_tokens;
+                self.generated_tokens += call.record.eval_tokens;
+                self.total_tokens += call.record.total_tokens;
+                self.add_daily_bucket(at, &call.record);
+            }
+            self.run_counted = total;
+            changed = true;
         }
-        self.run_counted = total;
-        true
+        changed
+    }
+
+    /// 把单次调用按其发生时间（本地日期）累加到每日用量桶。
+    fn add_daily_bucket(&mut self, at_ms: u64, record: &QwenCallRecord) {
+        let date = local_date_from_ms(at_ms);
+        let bucket = self.daily.entry(date).or_default();
+        bucket.requests += 1;
+        bucket.prompt_tokens += record.prompt_tokens;
+        bucket.generated_tokens += record.eval_tokens;
+        bucket.total_tokens += record.total_tokens;
     }
 
     /// 转换为对外返回的累计统计 DTO。
@@ -1041,6 +1085,43 @@ impl QwenUsageStore {
             generated_tokens: self.generated_tokens,
             total_tokens: self.total_tokens,
         }
+    }
+
+    /// 每日用量列表（按日期升序）。
+    fn daily_buckets(&self) -> Vec<QwenUsageBucket> {
+        self.daily
+            .iter()
+            .map(|(period, t)| QwenUsageBucket {
+                period: period.clone(),
+                requests: t.requests,
+                prompt_tokens: t.prompt_tokens,
+                generated_tokens: t.generated_tokens,
+                total_tokens: t.total_tokens,
+            })
+            .collect()
+    }
+
+    /// 由每日用量聚合出的每月用量列表（按月份升序）。
+    fn monthly_buckets(&self) -> Vec<QwenUsageBucket> {
+        let mut months: BTreeMap<String, QwenUsageTotals> = BTreeMap::new();
+        for (date, t) in &self.daily {
+            let month: String = date.chars().take(7).collect();
+            let bucket = months.entry(month).or_default();
+            bucket.requests += t.requests;
+            bucket.prompt_tokens += t.prompt_tokens;
+            bucket.generated_tokens += t.generated_tokens;
+            bucket.total_tokens += t.total_tokens;
+        }
+        months
+            .into_iter()
+            .map(|(period, t)| QwenUsageBucket {
+                period,
+                requests: t.requests,
+                prompt_tokens: t.prompt_tokens,
+                generated_tokens: t.generated_tokens,
+                total_tokens: t.total_tokens,
+            })
+            .collect()
     }
 }
 
@@ -1071,15 +1152,34 @@ fn qwen_log_run_marker(text: &str) -> String {
         .unwrap_or_default()
 }
 
-/// 根据 Qwen4 运行日志增量更新持久化累计 token 统计并返回最新累计值。
+/// 根据 Qwen4 运行日志增量更新持久化累计 token 统计并返回最新累计值（按当前时间估算调用发生时间）。
 /// 与 `qwen_call_logs` 内部使用同一套累加规则；供独立调用与测试使用。
 pub fn update_qwen_usage_stats(stats_path: &str, text: &str) -> QwenUsageTotals {
+    update_qwen_usage_stats_at(stats_path, text, now_ms())
+}
+
+/// 按指定锚点时间（Unix 毫秒，通常取日志文件最后写入时间）增量更新累计 token 统计。
+pub fn update_qwen_usage_stats_at(stats_path: &str, text: &str, anchor_ms: u64) -> QwenUsageTotals {
     let mut store = load_qwen_usage_store(stats_path);
     let calls = parse_calls(text);
-    if store.accumulate(text, &calls) {
+    let last_elapsed = calls.last().map(|c| c.elapsed).unwrap_or(0.0);
+    let times: Vec<u64> = calls
+        .iter()
+        .map(|c| {
+            let back_ms = ((last_elapsed - c.elapsed).max(0.0) * 1000.0).round() as u64;
+            anchor_ms.saturating_sub(back_ms)
+        })
+        .collect();
+    if store.accumulate(text, &calls, &times) {
         save_qwen_usage_store(stats_path, &store);
     }
     store.totals()
+}
+
+/// 读取统计文件并返回 (每日用量, 每月用量)，均按时间升序；文件不存在时返回空列表。
+pub fn load_qwen_usage_buckets(stats_path: &str) -> (Vec<QwenUsageBucket>, Vec<QwenUsageBucket>) {
+    let store = load_qwen_usage_store(stats_path);
+    (store.daily_buckets(), store.monthly_buckets())
 }
 
 // ---------------------------------------------------------------------- ComfyUI 生成记录

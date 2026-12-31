@@ -1124,3 +1124,98 @@ fn qwen_usage_stats_accumulate_across_restarts() {
     assert_eq!(raw["totalTokens"], 164);
     let _ = std::fs::remove_file(&stats_path);
 }
+
+/// Qwen4 每日 / 每月用量桶：按本地日期归桶、跨重启累加，每月用量由每日桶聚合；
+/// 旧版统计文件（缺少 daily 字段）首次读取时用当前批次已计数调用补齐每日桶且不重复计入总数。
+#[test]
+fn qwen_usage_daily_and_monthly_buckets() {
+    use ai_guardian_lib::models::local_date_from_ms;
+    use ai_guardian_lib::services::{load_qwen_usage_buckets, update_qwen_usage_stats_at};
+
+    let stats_path = std::env::temp_dir().join(format!(
+        "ag_qwen_bucket_test_{}_{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let stats_path = stats_path.to_string_lossy().to_string();
+    let _ = std::fs::remove_file(&stats_path);
+
+    let log_a = "\
+0.16.278.408 I srv  server_on_li: listening on http://0.0.0.0:8080
+0.31.843.409 I slot print_timing: id  0 | task 0 | prompt eval time =     530.12 ms /    27 tokens (   19.63 ms per token,    50.93 tokens per second)
+0.31.843.417 I slot print_timing: id  0 | task 0 |        eval time =      24.67 ms /     2 tokens (   12.34 ms per token,    40.54 tokens per second)
+0.31.843.418 I slot print_timing: id  0 | task 0 |       total time =     554.78 ms /    29 tokens
+";
+    let log_b = "\
+0.02.999.000 I srv  server_on_li: listening on http://0.0.0.0:8080 (restart)
+0.20.000.000 I slot print_timing: id  0 | task 0 | prompt eval time =     500.00 ms /   100 tokens (    5.00 ms per token,   200.00 tokens per second)
+0.20.000.100 I slot print_timing: id  0 | task 0 |        eval time =     200.00 ms /    20 tokens (   10.00 ms per token,   100.00 tokens per second)
+0.20.000.200 I slot print_timing: id  0 | task 0 |       total time =     700.00 ms /   120 tokens
+";
+
+    // 第一次运行：锚点时间之后的调用归入当天
+    let anchor_a = 1_700_000_000_000u64;
+    let ta = update_qwen_usage_stats_at(&stats_path, log_a, anchor_a);
+    assert_eq!(ta.requests, 1);
+    assert_eq!(ta.generated_tokens, 2);
+
+    // 第二次运行（约 40 天后，跨月）：日志首行不同，累计值保留并计入新的一天
+    let anchor_b = anchor_a + 40 * 24 * 3600 * 1000;
+    let tb = update_qwen_usage_stats_at(&stats_path, log_b, anchor_b);
+    assert_eq!(tb.requests, 2);
+    assert_eq!(tb.prompt_tokens, 127);
+    assert_eq!(tb.generated_tokens, 22);
+    assert_eq!(tb.total_tokens, 149);
+
+    let (daily, monthly) = load_qwen_usage_buckets(&stats_path);
+    assert_eq!(daily.len(), 2);
+    let date_a = local_date_from_ms(anchor_a);
+    let date_b = local_date_from_ms(anchor_b);
+    assert_eq!(daily[0].period, date_a);
+    assert_eq!(daily[0].requests, 1);
+    assert_eq!(daily[0].generated_tokens, 2);
+    assert_eq!(daily[0].total_tokens, 29);
+    assert_eq!(daily[1].period, date_b);
+    assert_eq!(daily[1].requests, 1);
+    assert_eq!(daily[1].generated_tokens, 20);
+    assert_eq!(daily[1].total_tokens, 120);
+
+    // 每月桶由每日桶聚合，两个日期跨月时为 2 个月份（极端情况下同月则合并为 1 个）
+    let month_a = &date_a[..7];
+    let month_b = &date_b[..7];
+    if month_a == month_b {
+        assert_eq!(monthly.len(), 1);
+        assert_eq!(monthly[0].generated_tokens, 22);
+    } else {
+        assert_eq!(monthly.len(), 2);
+        assert_eq!(monthly[0].period, month_a);
+        assert_eq!(monthly[0].generated_tokens, 2);
+        assert_eq!(monthly[1].period, month_b);
+        assert_eq!(monthly[1].generated_tokens, 20);
+    }
+
+    // 旧版统计文件（缺少 daily 字段）：补齐每日桶但不改动累计总数
+    let legacy_path = format!("{stats_path}.legacy");
+    let legacy = serde_json::json!({
+        "requests": 1,
+        "promptTokens": 27,
+        "generatedTokens": 2,
+        "totalTokens": 29,
+        "runMarker": "0.16.278.408 I srv  server_on_li: listening on http://0.0.0.0:8080",
+        "runCounted": 1,
+    });
+    std::fs::write(&legacy_path, legacy.to_string()).unwrap();
+    let migrated = update_qwen_usage_stats_at(&legacy_path, log_a, anchor_a);
+    assert_eq!(migrated.requests, 1);
+    assert_eq!(migrated.generated_tokens, 2);
+    let (legacy_daily, _) = load_qwen_usage_buckets(&legacy_path);
+    assert_eq!(legacy_daily.len(), 1);
+    assert_eq!(legacy_daily[0].period, date_a);
+    assert_eq!(legacy_daily[0].generated_tokens, 2);
+
+    let _ = std::fs::remove_file(&stats_path);
+    let _ = std::fs::remove_file(&legacy_path);
+}
