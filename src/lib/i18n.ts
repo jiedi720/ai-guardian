@@ -294,8 +294,8 @@ const DICT: Record<string, [string, string]> = {
     "Qwen4 上下文窗口（-c），下次启动 Qwen4 时生效。参考速度为本机 RTX 4090 24GB、20K token 提示词、q8_0 KV 缓存实测。",
   ],
   "svc.qwenContextOption": [
-    "{label} · {tokens} tok · Prompt {prompt} / Gen {gen} tok/s",
-    "{label} · {tokens} tok · 提示词 {prompt} / 生成 {gen} tok/s",
+    "{label} · {tokens} tokens · Prompt {prompt} tok/s · Gen {gen} tok/s",
+    "{label} · {tokens} tokens · 提示词 {prompt} tok/s · 生成 {gen} tok/s",
   ],
   "svc.comfyHint": [
     "ComfyUI on 127.0.0.1:8188 · start waits up to 90s for the port · shares 24 GB VRAM with Qwen4 (mutually exclusive).",

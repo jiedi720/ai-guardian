@@ -203,7 +203,7 @@ export function ServiceDetail({
                     onChange={(e) =>
                       void saveSettings({ qwenContext: Number(e.target.value) }).catch(() => {})
                     }
-                    className="h-8 w-[300px] max-w-full cursor-pointer appearance-none rounded-[8px] border border-[var(--border-subtle)] bg-[var(--surface-tertiary)] pl-2.5 pr-7 text-[12px] text-ink outline-none tabular focus:border-[var(--accent)]"
+                    className="h-8 w-[340px] max-w-full cursor-pointer appearance-none rounded-[8px] border border-[var(--border-subtle)] bg-[var(--surface-tertiary)] pl-2.5 pr-7 text-[12px] text-ink outline-none tabular focus:border-[var(--accent)]"
                   >
                     {QWEN_CONTEXT_TIERS.map((tier) => (
                       <option key={tier.tokens} value={tier.tokens}>
