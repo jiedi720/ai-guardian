@@ -545,7 +545,7 @@
             var promptNote = r.promptTruncated && !fullText
               ? (promptLoading[r.promptFile] ? tr('（已截断，正在加载完整提示词…）', ' (truncated, loading full prompt…)') : tr('（已截断）', ' (truncated)'))
               : '';
-            detail = '<div class="detail"><div class="lbl">' + (fullText ? tr('完整提示词', 'Full prompt') : tr('提示词', 'Prompt')) + esc(promptNote) + '</div>' +
+            detail = '<div class="detail"><div class="lbl">' + (fullText ? tr('模型实际收到的完整提示词（已套用聊天模板）', 'Full prompt received by the model (chat template applied)') : tr('模型实际收到的提示词', 'Prompt received by the model')) + esc(promptNote) + '</div>' +
               (fullText || r.prompt ? '<pre>' + esc(fullText || r.prompt) + '</pre>' : '<div class="fb">' + tr('未记录到提示词', 'No prompt captured') + '</div>') + '</div>';
           }
           return '<div class="call" data-act="toggle" data-key="' + key + '">' + line + detail + '</div>';

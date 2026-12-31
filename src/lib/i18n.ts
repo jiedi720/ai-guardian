@@ -358,7 +358,10 @@ const DICT: Record<string, [string, string]> = {
   "calls.col.speed": ["Speed", "生成速度"],
   "calls.col.total": ["Total", "总耗时"],
   "calls.tok": ["{n} tok", "{n} tok"],
-  "calls.promptLabel": ["Prompt sent to the model", "发送给模型的完整提示词"],
+  "calls.promptLabel": [
+    "Prompt actually received by the model (chat template applied)",
+    "模型实际收到的提示词（已套用聊天模板）",
+  ],
   "calls.promptTruncated": [
     "Truncated — loading the full prompt from the prompts folder…",
     "内容过长已截断 —— 正在从 prompts 目录加载完整提示词…",
@@ -368,7 +371,10 @@ const DICT: Record<string, [string, string]> = {
     "内容过长已截断 —— 未匹配到对应的提示词文件",
   ],
   "calls.loadFullPrompt": ["Load full prompt", "加载完整提示词"],
-  "calls.fullPromptLabel": ["Full prompt (from prompts folder)", "完整提示词（来自 prompts 目录）"],
+  "calls.fullPromptLabel": [
+    "Full prompt actually received by the model (chat template applied, not truncated)",
+    "模型实际收到的完整提示词（已套用聊天模板，未截断）",
+  ],
   "calls.promptLoading": ["Loading full prompt…", "正在加载完整提示词…"],
   "calls.promptLoadFailed": [
     "Failed to load full prompt: {error}",
