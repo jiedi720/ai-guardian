@@ -311,6 +311,11 @@ function QwenPanel() {
   });
   const usageMax = Math.max(1, ...usageBars.map((bar) => bar.generated));
   const usageTotal = usageBars.reduce((sum, bar) => sum + bar.generated, 0);
+  // 有统计记录的最早日期：用于提示统计起点（更早的日期没有可回溯的历史用量）
+  const firstUsageDate = (data?.daily ?? []).reduce<string | null>(
+    (min, bucket) => (min == null || bucket.period < min ? bucket.period : min),
+    null,
+  );
 
   /** 按提示词文件名从后端读取完整提示词（仅在展开被截断的记录时触发） */
   const loadFullPrompt = useCallback(async (key: string, file: string) => {
@@ -444,6 +449,11 @@ function QwenPanel() {
             </div>
             {usageTotal === 0 && (
               <p className="mt-2 text-[11px] text-ink-3">{t("calls.usage.empty")}</p>
+            )}
+            {firstUsageDate && (
+              <p className="mt-2 text-[11px] text-ink-3">
+                {t("calls.usage.since", { date: firstUsageDate })}
+              </p>
             )}
           </div>
         </Card>

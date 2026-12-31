@@ -339,6 +339,10 @@ const DICT: Record<string, [string, string]> = {
     "No token usage recorded in this range yet",
     "该时间范围内暂无 token 用量记录",
   ],
+  "calls.usage.since": [
+    "Accumulated since {date} (the Qwen log is cleared on each start, so earlier usage cannot be recovered)",
+    "统计自 {date} 起累计（Qwen 日志每次启动会清空，此前用量无法回溯）",
+  ],
   "calls.stat.total": ["Total requests", "累计请求"],
   "calls.stat.totalHint": ["Across Qwen4 restarts", "跨 Qwen4 重启累计"],
   "calls.stat.generated": ["Generated tokens", "累计生成 tokens"],
