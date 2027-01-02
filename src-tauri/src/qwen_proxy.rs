@@ -16,6 +16,8 @@ pub const PROXY_HOST: &str = "0.0.0.0";
 pub const PROXY_PORT: u16 = 8081;
 /// 上游 llama-server 地址
 pub const UPSTREAM_ADDR: &str = "127.0.0.1:8080";
+/// 代理日志文件路径（记录每次 chat 请求是否到达、是否压缩及压缩前后 token 估算）
+const PROXY_LOG_FILE: &str = r"C:\AI\llama.cpp\logs\ai-guardian-qwen-proxy.log";
 /// 上下文预算（估算 token 数）：请求超过该值时触发滑动窗口压缩。
 /// 模型上下文上限为 1M（当前启动档位 750K），但上下文越长生成越慢
 /// （约 290K 时仅 7~11 tok/s），因此默认压缩到 128K 以内以兼顾上下文容量与响应速度
@@ -31,9 +33,32 @@ pub fn spawn() {
         return;
     }
     STOP.store(false, Ordering::SeqCst);
+    // 启动时重置代理日志（过大或上次运行残留），写入本次启动标记
+    let _ = std::fs::write(
+        PROXY_LOG_FILE,
+        format!(
+            "{} 代理启动：监听 {}:{} → {}（预算 {} tokens）\n",
+            crate::models::now_hms(),
+            PROXY_HOST,
+            PROXY_PORT,
+            UPSTREAM_ADDR,
+            CONTEXT_BUDGET_TOKENS
+        ),
+    );
     let _ = std::thread::Builder::new()
         .name("qwen-proxy".into())
         .spawn(server_loop);
+}
+
+/// 追加一行代理日志（失败时静默忽略，不影响请求转发）。
+fn log_proxy(line: &str) {
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(PROXY_LOG_FILE)
+    {
+        let _ = writeln!(file, "{} {}", crate::models::now_hms(), line);
+    }
 }
 
 /// 通知代理监听线程退出（应用关闭时调用）。
@@ -161,6 +186,10 @@ fn read_chunked_body(reader: &mut impl BufRead) -> io::Result<Vec<u8>> {
 
 /// 处理单个客户端连接：读取请求 → 必要时压缩消息 → 转发到 llama-server → 原样透传响应。
 fn handle_client(mut client: TcpStream) -> io::Result<()> {
+    let peer = client
+        .peer_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_else(|_| "unknown".to_string());
     let Some(req) = read_request(&client)? else {
         return Ok(());
     };
@@ -168,14 +197,46 @@ fn handle_client(mut client: TcpStream) -> io::Result<()> {
     // 仅对 /chat/completions 的 JSON 请求做上下文压缩，其余请求体原样转发
     let path = req.target.split('?').next().unwrap_or("");
     if req.method.eq_ignore_ascii_case("POST") && path.ends_with("/chat/completions") {
-        if let Some(compressed) = compress_chat_body(&body, CONTEXT_BUDGET_TOKENS) {
-            body = compressed;
+        let original_len = body.len();
+        match serde_json::from_slice::<Value>(&body) {
+            Ok(payload) => {
+                let before = estimate_request_tokens(&payload);
+                if let Some((compressed, report)) =
+                    compress_chat_payload(payload, CONTEXT_BUDGET_TOKENS)
+                {
+                    if let Ok(bytes) = serde_json::to_vec(&compressed) {
+                        log_proxy(&format!(
+                            "{peer} POST {path} 压缩：约 {} tokens → 约 {} tokens（省略 {} 条消息，保留 {} 条，体积 {} → {} 字节）",
+                            report.before_tokens,
+                            report.after_tokens,
+                            report.dropped_messages,
+                            report.kept_messages,
+                            original_len,
+                            bytes.len()
+                        ));
+                        body = bytes;
+                    }
+                } else {
+                    log_proxy(&format!(
+                        "{peer} POST {path} 透传：约 {before} tokens（预算 {} tokens 内，{} 字节）",
+                        CONTEXT_BUDGET_TOKENS, original_len
+                    ));
+                }
+            }
+            Err(_) => {
+                log_proxy(&format!(
+                    "{peer} POST {path} 透传：JSON 解析失败（{original_len} 字节）"
+                ));
+            }
         }
     }
 
     let mut upstream = match TcpStream::connect(UPSTREAM_ADDR) {
         Ok(s) => s,
         Err(_) => {
+            log_proxy(&format!(
+                "{peer} POST {path} 失败：无法连接 {UPSTREAM_ADDR}"
+            ));
             let err = br#"{"error":{"message":"Qwen4 llama-server (127.0.0.1:8080) is not reachable","type":"proxy_error"}}"#;
             return write_http_response(
                 &mut client,
@@ -257,32 +318,38 @@ pub fn estimate_text_tokens(text: &str) -> usize {
     (ascii + 3) / 4 + other
 }
 
-/// 估算单条消息的 token 数：文本内容按字符估算；图片等媒体按固定值估算（不把 base64 计入）；
-/// 工具调用等附加字段按 JSON 文本估算；另加少量消息边界开销。
-pub fn estimate_message_tokens(msg: &Value) -> usize {
-    let mut tokens = 4usize;
-    match msg.get("content") {
-        Some(Value::String(s)) => tokens += estimate_text_tokens(s),
-        Some(Value::Array(parts)) => {
-            for part in parts {
-                if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
-                    tokens += estimate_text_tokens(text);
-                } else if part.get("image_url").is_some()
-                    || part.get("image").is_some()
-                    || part.get("input_audio").is_some()
-                {
-                    tokens += 1600;
-                } else {
-                    tokens += estimate_text_tokens(&part.to_string());
-                }
+/// 把字符串中所有 `data:...;base64,<数据>` 的图片 base64 内容替换为占位符，
+/// 返回（替换后的文本, 图片数量），避免把图片二进制编码误当作提示词文本 token 计算。
+fn replace_data_urls(text: &str) -> (String, usize) {
+    let mut out = String::with_capacity(text.len());
+    let mut images = 0usize;
+    let mut rest = text;
+    while let Some(start) = rest.find("data:") {
+        let after = &rest[start..];
+        if let Some(b64_rel) = after.find(";base64,") {
+            let data_start = start + b64_rel + ";base64,".len();
+            if let Some(end_rel) = rest[data_start..].find('"') {
+                out.push_str(&rest[..start]);
+                out.push_str("data:image;base64,(omitted)");
+                images += 1;
+                rest = &rest[data_start + end_rel..];
+                continue;
             }
         }
-        _ => {}
+        // 非法或不完整的 data URL：保留前 5 个字符继续向后扫描
+        out.push_str(&rest[..start + 5]);
+        rest = &rest[start + 5..];
     }
-    if let Some(tool_calls) = msg.get("tool_calls") {
-        tokens += estimate_text_tokens(&tool_calls.to_string());
-    }
-    tokens
+    out.push_str(rest);
+    (out, images)
+}
+
+/// 估算单条消息的 token 数：按整条消息的 JSON 文本估算（覆盖 content、tool_calls、
+/// reasoning_content 等所有字段），图片 data URL 中的 base64 不按文本计算而是每张按 1600 tokens 计。
+pub fn estimate_message_tokens(msg: &Value) -> usize {
+    let json_text = msg.to_string();
+    let (clean, images) = replace_data_urls(&json_text);
+    estimate_text_tokens(&clean) + images * 1600
 }
 
 /// 估算一次 chat/completions 请求的总 token 数（消息列表 + tools 定义）。

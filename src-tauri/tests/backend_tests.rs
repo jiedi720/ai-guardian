@@ -1090,12 +1090,21 @@ fn qwen_proxy_token_estimation() {
     assert_eq!(estimate_text_tokens("abcde"), 2);
     assert_eq!(estimate_text_tokens("你好"), 2);
 
-    // 纯文本消息：内容 + 少量边界开销
+    // 纯文本消息：按整条 JSON 文本（含键名）估算，数量级合理
     let plain = serde_json::json!({ "role": "user", "content": "hello world" });
-    assert_eq!(
-        estimate_message_tokens(&plain),
-        4 + estimate_text_tokens("hello world")
+    let plain_tokens = estimate_message_tokens(&plain);
+    assert!(
+        plain_tokens >= 8 && plain_tokens <= 16,
+        "纯文本消息估算异常: {plain_tokens}"
     );
+
+    // 任意字段（如 reasoning_content）的长文本都要计入估算，避免漏算导致压缩不触发
+    let reasoning = serde_json::json!({
+        "role": "assistant",
+        "content": "ok",
+        "reasoning_content": "x".repeat(40_000)
+    });
+    assert!(estimate_message_tokens(&reasoning) > 9_000);
 
     // 图片消息：巨大的 base64 不应被当作文本 token 计算
     let big_b64 = "A".repeat(200_000);
