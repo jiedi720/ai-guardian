@@ -5,6 +5,7 @@ pub mod comfy_progress;
 pub mod commands;
 pub mod models;
 pub mod monitor;
+pub mod qwen_proxy;
 pub mod remote;
 pub mod services;
 pub mod state;
@@ -212,6 +213,8 @@ pub fn run() {
             comfy_progress::spawn(handle.clone());
             // 若设置中已开启远程控制模式，应用启动时自动恢复监听
             remote::reconcile(handle.clone(), state.clone(), &state.settings());
+            // 启动 Qwen4 本地 OpenAI 兼容代理（8081 → 8080，自动滑动窗口压缩超长上下文）
+            qwen_proxy::spawn();
             let init_msg = state.pick("Monitor initialized", "监控已初始化");
             let entry = state.push_activity("info", init_msg);
             let _ = handle.emit("activity://new", &entry);
@@ -234,8 +237,9 @@ pub fn run() {
                 if let Some(state) = window.try_state::<Arc<MonitorState>>() {
                     state.shutdown();
                 }
-                // 停止远程控制 HTTP 服务与进度采集线程，避免残留后台线程
+                // 停止远程控制 HTTP 服务、Qwen 代理与进度采集线程，避免残留后台线程
                 remote::shutdown();
+                qwen_proxy::shutdown();
                 comfy_progress::shutdown();
                 let _ = window.hide();
                 let app = window.app_handle().clone();
@@ -257,6 +261,7 @@ pub fn run() {
                     state.shutdown();
                 }
                 remote::shutdown();
+                qwen_proxy::shutdown();
                 comfy_progress::shutdown();
             }
         })

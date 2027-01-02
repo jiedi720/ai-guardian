@@ -4,6 +4,10 @@ use std::sync::Arc;
 
 use ai_guardian_lib::models::*;
 use ai_guardian_lib::monitor::{parse_compute_apps, GpuProcess, GpuSnapshot};
+use ai_guardian_lib::qwen_proxy::{
+    compress_chat_body, compress_chat_payload, estimate_message_tokens, estimate_request_tokens,
+    estimate_text_tokens, CONTEXT_BUDGET_TOKENS, PROXY_PORT,
+};
 use ai_guardian_lib::services::{
     find_qwen_mmproj, qwen_mmproj_args_for, ServiceId, ServiceManager, ServiceStatus,
 };
@@ -1073,6 +1077,138 @@ fn qwen_mmproj_auto_detection() {
     assert_eq!(args[1], proj2.to_string_lossy());
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Qwen4 代理 token 估算：ASCII 按约 4 字符 1 token，中文按 1 字符 1 token；
+/// 图片 data URL 按固定值估算，不把 base64 字节计入。
+#[test]
+fn qwen_proxy_token_estimation() {
+    assert_eq!(PROXY_PORT, 8081);
+    assert_eq!(CONTEXT_BUDGET_TOKENS, 64_000);
+    assert_eq!(estimate_text_tokens(""), 0);
+    assert_eq!(estimate_text_tokens("abcd"), 1);
+    assert_eq!(estimate_text_tokens("abcde"), 2);
+    assert_eq!(estimate_text_tokens("你好"), 2);
+
+    // 纯文本消息：内容 + 少量边界开销
+    let plain = serde_json::json!({ "role": "user", "content": "hello world" });
+    assert_eq!(
+        estimate_message_tokens(&plain),
+        4 + estimate_text_tokens("hello world")
+    );
+
+    // 图片消息：巨大的 base64 不应被当作文本 token 计算
+    let big_b64 = "A".repeat(200_000);
+    let image = serde_json::json!({
+        "role": "user",
+        "content": [
+            { "type": "text", "text": "看图" },
+            { "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{big_b64}") } }
+        ]
+    });
+    let tokens = estimate_message_tokens(&image);
+    assert!(
+        tokens >= 1600 && tokens < 5000,
+        "图片消息估算异常: {tokens}"
+    );
+
+    // request 总估算包含 tools 定义
+    let request = serde_json::json!({
+        "messages": [plain],
+        "tools": [{ "type": "function", "function": { "name": "demo", "description": "x".repeat(400) } }]
+    });
+    let total = estimate_request_tokens(&request);
+    assert!(total > estimate_message_tokens(&request["messages"][0]) + 100);
+}
+
+/// Qwen4 代理滑动窗口压缩：未超预算不改动；超预算时保留系统提示与最近的用户轮次，
+/// 插入压缩提示，且丢弃的是最早的对话。
+#[test]
+fn qwen_proxy_sliding_window_compression() {
+    // 未超预算：原样转发（返回 None）
+    let small = serde_json::json!({
+        "model": "qwen4-35b-a3b",
+        "messages": [
+            { "role": "system", "content": "你是助手" },
+            { "role": "user", "content": "你好" }
+        ]
+    });
+    let bytes = serde_json::to_vec(&small).unwrap();
+    assert!(compress_chat_body(&bytes, 10_000).is_none());
+    assert!(compress_chat_payload(small.clone(), 10_000).is_none());
+
+    // 构造 30 轮对话（每条约 200 字符 ≈ 50 tokens），总估算远超预算
+    let mut messages =
+        vec![serde_json::json!({ "role": "system", "content": "系统提示：你是编程助手。" })];
+    for i in 0..30 {
+        messages.push(serde_json::json!({ "role": "user", "content": format!("第 {i} 轮问题 {}", "x".repeat(180)) }));
+        messages.push(serde_json::json!({ "role": "assistant", "content": format!("第 {i} 轮回答 {}", "y".repeat(180)) }));
+    }
+    let last_content = messages.last().unwrap()["content"].clone();
+    let payload = serde_json::json!({ "model": "qwen4-35b-a3b", "messages": messages });
+    let before = estimate_request_tokens(&payload);
+    assert!(before > 2_000);
+
+    let (compressed, report) =
+        compress_chat_payload(payload.clone(), 600).expect("超预算应触发压缩");
+    assert!(report.before_tokens > 600);
+    assert!(report.after_tokens < report.before_tokens);
+    assert!(report.dropped_messages > 0);
+    let out_messages = compressed["messages"].as_array().unwrap();
+    // 结构：原始 system + 压缩提示 + 保留的最近消息
+    assert_eq!(out_messages[0], messages[0]);
+    assert_eq!(out_messages[1]["role"], "system");
+    assert!(out_messages[1]["content"]
+        .as_str()
+        .unwrap()
+        .contains("自动压缩上下文"));
+    assert_eq!(out_messages.len(), 2 + report.kept_messages);
+    // 保留区从 user 消息开始，且最后一条保持原样
+    assert_eq!(out_messages[2]["role"], "user");
+    assert_eq!(out_messages.last().unwrap()["content"], last_content);
+    // 保留的应是最新的对话（第 29 轮），最早的轮次已丢弃
+    let kept_text = serde_json::to_string(&compressed).unwrap();
+    assert!(kept_text.contains("第 29 轮"));
+    assert!(!kept_text.contains("第 0 轮"));
+
+    // 通过字节入口做同样压缩：输出可解析且消息数减少
+    let out_bytes =
+        compress_chat_body(&serde_json::to_vec(&payload).unwrap(), 600).expect("应压缩");
+    let reparsed: serde_json::Value = serde_json::from_slice(&out_bytes).unwrap();
+    assert!(reparsed["messages"].as_array().unwrap().len() < messages.len());
+
+    // 非法 JSON 不压缩
+    assert!(compress_chat_body(b"not json", 600).is_none());
+}
+
+/// Qwen4 代理压缩边界：最后一轮用户对话（含工具调用/工具结果）必须完整保留，
+/// 不会留下没有对应 assistant tool_calls 的孤立 tool 消息。
+#[test]
+fn qwen_proxy_keeps_last_user_turn_and_tool_pairs() {
+    let payload = serde_json::json!({
+        "messages": [
+            { "role": "system", "content": "sys" },
+            { "role": "user", "content": "旧问题 ".repeat(200) },
+            { "role": "assistant", "content": "旧回答 ".repeat(200) },
+            { "role": "user", "content": "新问题：查一下天气" },
+            { "role": "assistant", "content": null, "tool_calls": [
+                { "id": "call_1", "type": "function", "function": { "name": "weather", "arguments": "{\"city\":\"上海\"}" } }
+            ]},
+            { "role": "tool", "tool_call_id": "call_1", "content": "晴 25℃ ".repeat(120) }
+        ]
+    });
+    let (compressed, report) = compress_chat_payload(payload, 200).expect("应触发压缩");
+    let msgs = compressed["messages"].as_array().unwrap();
+    assert_eq!(report.dropped_messages, 2, "只丢弃最早的旧问题与旧回答");
+    assert_eq!(msgs[0]["content"], "sys");
+    assert_eq!(msgs[1]["role"], "system");
+    // 保留区从最后一条 user 消息开始完整保留其后的 assistant 工具调用与工具结果
+    assert_eq!(msgs[2]["role"], "user");
+    assert_eq!(msgs[2]["content"], "新问题：查一下天气");
+    assert_eq!(msgs[3]["role"], "assistant");
+    assert!(msgs[3]["tool_calls"].is_array());
+    assert_eq!(msgs[4]["role"], "tool");
+    assert_eq!(msgs.len(), 5);
 }
 
 /// Qwen4 完整提示词读取：仅允许 12 位数字命名的 .txt 文件，路径穿越与非法文件名被拒绝。
