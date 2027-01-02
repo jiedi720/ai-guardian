@@ -16,8 +16,10 @@ pub const PROXY_HOST: &str = "0.0.0.0";
 pub const PROXY_PORT: u16 = 8081;
 /// 上游 llama-server 地址
 pub const UPSTREAM_ADDR: &str = "127.0.0.1:8080";
-/// 上下文预算（估算 token 数）：请求超过该值时触发滑动窗口压缩
-pub const CONTEXT_BUDGET_TOKENS: usize = 64_000;
+/// 上下文预算（估算 token 数）：请求超过该值时触发滑动窗口压缩。
+/// 模型上下文上限为 1M（当前启动档位 750K），但上下文越长生成越慢
+/// （约 290K 时仅 7~11 tok/s），因此默认压缩到 128K 以内以兼顾上下文容量与响应速度
+pub const CONTEXT_BUDGET_TOKENS: usize = 128_000;
 
 /// 代理停止标记与启动标记（保证只启动一个监听线程）
 static STOP: AtomicBool = AtomicBool::new(false);

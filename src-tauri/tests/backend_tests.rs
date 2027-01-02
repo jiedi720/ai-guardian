@@ -1084,7 +1084,7 @@ fn qwen_mmproj_auto_detection() {
 #[test]
 fn qwen_proxy_token_estimation() {
     assert_eq!(PROXY_PORT, 8081);
-    assert_eq!(CONTEXT_BUDGET_TOKENS, 64_000);
+    assert_eq!(CONTEXT_BUDGET_TOKENS, 128_000);
     assert_eq!(estimate_text_tokens(""), 0);
     assert_eq!(estimate_text_tokens("abcd"), 1);
     assert_eq!(estimate_text_tokens("abcde"), 2);
